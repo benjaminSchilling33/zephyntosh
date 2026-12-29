@@ -1,0 +1,862 @@
+From b56896082b4803d8155dbc83c4a2a80b7ff816d2 Mon Sep 17 00:00:00 2001
+From: Benjamin Schilling <benjaminschilling33@gmail.com>
+Date: Mon, 28 Dec 2026 13:27:27 +0100
+Subject: [PATCH 1/6] arch: m68k: decode 68000 group 0 and 68010 format $8
+ fault frames
+
+On the MC68000, bus and address errors push a 7-word group 0 frame:
+a function code/I-N/R-W status word, the access address and the
+instruction register below SR and PC. These vectors used the ordinary
+synchronous entry, so the fatal dump showed parts of the extra words
+as SR and PC.
+
+Give vectors 2 and 3 a dedicated entry stub on CPU_M68000
+(M68K_EXCEPTION_FRAME_GROUP0). It moves the extra words below the
+saved scratch registers, so the C code still gets a normal
+struct arch_esf, wrapped in struct arch_m68k_group0_frame.
+
+Add arch_m68k_bus_fault_get(), which decodes the 68000 group 0 frame
+and the 68010 format $8 frame (special status word, fault address,
+instruction input buffer) into struct arch_m68k_bus_fault. The fatal
+dump now prints the access address, read/write, instruction or data
+cycle, the function code and the scratch registers.
+
+QEMU's m68000/m68010 models raise neither bus errors nor
+misaligned-access address errors, so the tests synthesize the frames
+the hardware would push and enter through the vector table.
+
+Signed-off-by: Benjamin Schilling <benjaminschilling33@gmail.com>
+---
+ arch/m68k/Kconfig                         |  10 ++
+ arch/m68k/core/exception.S                |  44 +++++
+ arch/m68k/core/exception.c                |  60 +++++++
+ arch/m68k/core/fatal.c                    |  34 ++++
+ arch/m68k/core/offsets/offsets.c          |   9 +
+ arch/m68k/core/vector_table.S             |   9 +
+ arch/m68k/include/vector_defs.h           |   9 +-
+ include/zephyr/arch/m68k/exception.h      | 118 ++++++++++++++
+ tests/arch/m68k/common/m68k_test_frames.S | 190 ++++++++++++++++++++++
+ tests/arch/m68k/common/m68k_test_frames.h |  59 +++++++
+ tests/arch/m68k/fatal/CMakeLists.txt      |   3 +-
+ tests/arch/m68k/fatal/Kconfig             |   6 +
+ tests/arch/m68k/fatal/src/main.c          |  12 ++
+ tests/arch/m68k/fatal/tests.yaml          |  52 ++++++
+ 14 files changed, 613 insertions(+), 2 deletions(-)
+ create mode 100644 tests/arch/m68k/common/m68k_test_frames.S
+ create mode 100644 tests/arch/m68k/common/m68k_test_frames.h
+
+diff --git a/arch/m68k/Kconfig b/arch/m68k/Kconfig
+index e404e4ab20c..118ee927b2d 100644
+--- a/arch/m68k/Kconfig
++++ b/arch/m68k/Kconfig
+@@ -11,6 +11,7 @@ config ARCH
+ config CPU_M68000
+ 	bool
+ 	select ATOMIC_OPERATIONS_C
++	select M68K_EXCEPTION_FRAME_GROUP0
+ 
+ config CPU_M68010
+ 	bool
+@@ -47,4 +48,13 @@ config M68K_EXCEPTION_FRAME_HAS_FORMAT_WORD
+ 	  format/vector-offset word (68010 and later), as opposed to the
+ 	  fixed, untagged frame used by the plain 68000.
+ 
++config M68K_EXCEPTION_FRAME_GROUP0
++	bool
++	help
++	  Set if bus and address errors push the MC68000 7-word "group 0"
++	  frame: a function code/R-W/I-N status word, the 32-bit access
++	  address and the instruction register below the usual SR and PC.
++	  The arch gives these two vectors a dedicated entry stub that
++	  decodes this frame.
++
+ endmenu
+diff --git a/arch/m68k/core/exception.S b/arch/m68k/core/exception.S
+index 1a91436905e..8ef97929318 100644
+--- a/arch/m68k/core/exception.S
++++ b/arch/m68k/core/exception.S
+@@ -39,6 +39,50 @@ SECTION_FUNC(TEXT, z_m68k_exc_entry_sync)
+ 
+ 	rte
+ 
++#ifdef CONFIG_M68K_EXCEPTION_FRAME_GROUP0
++GTEXT(z_m68k_exc_entry_group0)
++GTEXT(z_m68k_exc_handle_group0)
++
++/*
++ * MC68000 bus/address error. The CPU frame is the group 0 frame
++ *   status.w, access_address.l, ir.w, sr.w, pc.l
++ * and the stub pushed the vector above it. After saving the scratch
++ * registers the stack is
++ *   SP+0 d0 d1 a0 a1, SP+16 vector, SP+20 status/address/ir, SP+28 sr, pc
++ * Rotate the 8 bytes of group 0 data below the saved registers so that
++ * SP+8 is an ordinary struct arch_esf and SP+0 a struct
++ * arch_m68k_group0_frame.
++ *
++ * A group 0 frame cannot be restarted on the 68000. If the handler returns
++ * anyway (fatal error in ISR context), the data is dropped and RTE resumes
++ * at the stacked PC like the other synchronous vectors.
++ */
++SECTION_FUNC(TEXT, z_m68k_exc_entry_group0)
++	movem.l	%d0/%d1/%a0/%a1,-(%sp)
++
++	move.l	20(%sp),%d0		/* status.w, access_address[31:16] */
++	move.l	24(%sp),%d1		/* access_address[15:0], ir.w */
++	move.l	16(%sp),24(%sp)		/* vector */
++	move.l	12(%sp),20(%sp)		/* a1 */
++	move.l	8(%sp),16(%sp)		/* a0 */
++	move.l	4(%sp),12(%sp)		/* d1 */
++	move.l	(%sp),8(%sp)		/* d0 */
++	move.l	%d0,(%sp)
++	move.l	%d1,4(%sp)
++
++	movea.l	%sp,%a1
++	move.l	%a1,-(%sp)
++	jbsr	z_m68k_exc_handle_group0
++	addq.l	#4,%sp
++
++	addq.l	#8,%sp
++	movem.l	(%sp)+,%d0/%d1/%a0/%a1
++
++	adda.l	#M68K_EXC_VECTOR_SIZE,%sp
++
++	rte
++#endif /* CONFIG_M68K_EXCEPTION_FRAME_GROUP0 */
++
+ /* Interrupt return may switch threads. */
+ SECTION_FUNC(TEXT, z_m68k_exc_entry_async)
+ 	movem.l	%d0/%d1/%a0/%a1,-(%sp)
+diff --git a/arch/m68k/core/exception.c b/arch/m68k/core/exception.c
+index d3b9c111d59..56882a480aa 100644
+--- a/arch/m68k/core/exception.c
++++ b/arch/m68k/core/exception.c
+@@ -4,6 +4,8 @@
+  * SPDX-License-Identifier: Apache-2.0
+  */
+ 
++#include <errno.h>
++
+ #include <zephyr/kernel.h>
+ #include <zephyr/arch/m68k/exception.h>
+ #include <zephyr/fatal.h>
+@@ -11,6 +13,57 @@
+ #include <kswap.h>
+ #include <vector.h>
+ 
++static inline bool m68k_vector_is_bus_fault(unsigned int vector)
++{
++	return (vector == M68K_VECTOR_BUS_ERROR) ||
++	       (vector == M68K_VECTOR_ADDRESS_ERROR);
++}
++
++int arch_m68k_bus_fault_get(const struct arch_esf *esf,
++			    struct arch_m68k_bus_fault *fault)
++{
++	if ((esf == NULL) || (fault == NULL) ||
++	    !m68k_vector_is_bus_fault(esf->vector)) {
++		return -EINVAL;
++	}
++
++#if defined(CONFIG_M68K_EXCEPTION_FRAME_GROUP0)
++	/* Bus/address errors only reach C through z_m68k_exc_entry_group0. */
++	const struct arch_m68k_group0_frame *g0 =
++		CONTAINER_OF(esf, struct arch_m68k_group0_frame, esf);
++
++	fault->address = g0->access_address;
++	fault->status = g0->status;
++	fault->ir = g0->ir;
++	fault->fc = g0->status & M68K_GROUP0_STATUS_FC_MASK;
++	fault->read = (g0->status & M68K_GROUP0_STATUS_READ) != 0U;
++	fault->insn_fetch = (g0->status & M68K_GROUP0_STATUS_NOT_INSN) == 0U;
++#elif defined(CONFIG_M68K_EXCEPTION_FRAME_HAS_FORMAT_WORD)
++	if (((esf->format_vector & M68K_ESF_FORMAT_MASK) >>
++	     M68K_ESF_FORMAT_SHIFT) != M68K_ESF_FORMAT_BUS_ERROR_68010) {
++		return -EINVAL;
++	}
++
++	/* The 68010 format $8 data follows the format/vector word. */
++	const struct arch_m68k_format8_ext *f8 =
++		(const struct arch_m68k_format8_ext *)(esf + 1);
++
++	fault->address = f8->fault_address;
++	fault->status = f8->ssw;
++	fault->ir = f8->insn_in;
++	fault->fc = f8->ssw & M68K_SSW_FC_MASK;
++	fault->read = (f8->ssw & M68K_SSW_RW) != 0U;
++	fault->insn_fetch = (f8->ssw & M68K_SSW_IF) != 0U;
++#else
++	return -EINVAL;
++#endif
++
++	fault->pc = esf->pc;
++	fault->sr = esf->sr;
++
++	return 0;
++}
++
+ void z_m68k_exc_handle_sync(struct arch_esf *esf)
+ {
+ 	const unsigned int vector = esf->vector;
+@@ -22,6 +75,13 @@ void z_m68k_exc_handle_sync(struct arch_esf *esf)
+ 	}
+ }
+ 
++#ifdef CONFIG_M68K_EXCEPTION_FRAME_GROUP0
++void z_m68k_exc_handle_group0(struct arch_m68k_group0_frame *frame)
++{
++	z_m68k_exc_handle_sync(&frame->esf);
++}
++#endif
++
+ void z_irq_spurious(const void *unused)
+ {
+ 	ARG_UNUSED(unused);
+diff --git a/arch/m68k/core/fatal.c b/arch/m68k/core/fatal.c
+index 082775d14e9..786736bdefe 100644
+--- a/arch/m68k/core/fatal.c
++++ b/arch/m68k/core/fatal.c
+@@ -8,10 +8,40 @@
+ #include <zephyr/arch/exception.h>
+ #include <zephyr/fatal.h>
+ #include <zephyr/logging/log.h>
++#include <vector.h>
+ 
+ LOG_MODULE_DECLARE(os, CONFIG_KERNEL_LOG_LEVEL);
+ 
+ #ifdef CONFIG_EXCEPTION_DEBUG
++static const char *const m68k_fc_name[8] = {
++	"reserved", "user data", "user program", "reserved",
++	"reserved", "supervisor data", "supervisor program", "cpu space",
++};
++
++static void m68k_bus_fault_dump(const struct arch_esf *esf)
++{
++	struct arch_m68k_bus_fault fault;
++
++	if (arch_m68k_bus_fault_get(esf, &fault) != 0) {
++		return;
++	}
++
++	EXCEPTION_DUMP("%s: %s %s  addr: 0x%08x  fc: %u (%s)",
++		       (esf->vector == M68K_VECTOR_BUS_ERROR) ? "bus error" :
++							       "address error",
++		       fault.read ? "read" : "write",
++		       fault.insn_fetch ? "insn" : "data",
++		       (unsigned int)fault.address, (unsigned int)fault.fc,
++		       m68k_fc_name[fault.fc]);
++#if defined(CONFIG_M68K_EXCEPTION_FRAME_GROUP0)
++	EXCEPTION_DUMP("status: 0x%04x  ir: 0x%04x (pc is 2..10 bytes past the opcode)",
++		       (unsigned int)fault.status, (unsigned int)fault.ir);
++#else
++	EXCEPTION_DUMP("ssw: 0x%04x  insn in: 0x%04x",
++		       (unsigned int)fault.status, (unsigned int)fault.ir);
++#endif
++}
++
+ static void m68k_esf_dump(const struct arch_esf *esf)
+ {
+ 	EXCEPTION_DUMP("vector: %u  pc: 0x%08x  sr: 0x%04x",
+@@ -20,6 +50,10 @@ static void m68k_esf_dump(const struct arch_esf *esf)
+ #if defined(CONFIG_M68K_EXCEPTION_FRAME_HAS_FORMAT_WORD)
+ 	EXCEPTION_DUMP("format/vector: 0x%04x", (unsigned int)esf->format_vector);
+ #endif
++	m68k_bus_fault_dump(esf);
++	EXCEPTION_DUMP("d0: 0x%08x  d1: 0x%08x  a0: 0x%08x  a1: 0x%08x",
++		       (unsigned int)esf->d0, (unsigned int)esf->d1,
++		       (unsigned int)esf->a0, (unsigned int)esf->a1);
+ }
+ #endif
+ 
+diff --git a/arch/m68k/core/offsets/offsets.c b/arch/m68k/core/offsets/offsets.c
+index b3c9f4ae059..f1291e1d7fd 100644
+--- a/arch/m68k/core/offsets/offsets.c
++++ b/arch/m68k/core/offsets/offsets.c
+@@ -23,6 +23,15 @@ BUILD_ASSERT(sizeof(struct arch_esf) == 28U);
+ BUILD_ASSERT(sizeof(struct arch_esf) == 26U);
+ #endif
+ 
++/* The group 0 entry stub rotates the CPU frame into this layout. */
++BUILD_ASSERT(offsetof(struct arch_m68k_group0_frame, status) == 0U);
++BUILD_ASSERT(offsetof(struct arch_m68k_group0_frame, access_address) == 2U);
++BUILD_ASSERT(offsetof(struct arch_m68k_group0_frame, ir) == 6U);
++BUILD_ASSERT(offsetof(struct arch_m68k_group0_frame, esf) == 8U);
++
++/* MC68010 bus/address error frame: 29 words including SR, PC, format word. */
++BUILD_ASSERT(sizeof(struct arch_m68k_format8_ext) == (29U - 4U) * 2U);
++
+ GEN_OFFSET_SYM(_callee_saved_t, sp);
+ 
+ GEN_OFFSET_STRUCT(arch_esf, d0);
+diff --git a/arch/m68k/core/vector_table.S b/arch/m68k/core/vector_table.S
+index 80cc7da4cd5..fb8ef0adeb7 100644
+--- a/arch/m68k/core/vector_table.S
++++ b/arch/m68k/core/vector_table.S
+@@ -11,6 +11,9 @@
+ 
+ GTEXT(z_m68k_exc_entry_sync)
+ GTEXT(z_m68k_exc_entry_async)
++#ifdef CONFIG_M68K_EXCEPTION_FRAME_GROUP0
++GTEXT(z_m68k_exc_entry_group0)
++#endif
+ 
+ /*
+  * Each stub pushes its vector because 68000 frames lack a vector word, then
+@@ -23,6 +26,11 @@ GTEXT(z_m68k_exc_entry_async)
+ 		move.l	#(vecnum), -(%sp) ;\
+ 		jbra	z_m68k_exc_entry_sync
+ 
++#define M68K_EXC_GROUP0(vecnum, name) \
++	SECTION_FUNC(TEXT, __m68k_vec_##name) \
++		move.l	#(vecnum), -(%sp) ;\
++		jbra	z_m68k_exc_entry_group0
++
+ /*
+  * Hardware IRQ nesting is deferred. Mask before touching the software frame;
+  * RTE restores the interrupted IPL.
+@@ -37,6 +45,7 @@ GTEXT(z_m68k_exc_entry_async)
+ #undef M68K_EXC
+ #undef M68K_EXC_SYNC
+ #undef M68K_EXC_ASYNC
++#undef M68K_EXC_GROUP0
+ 
+ /* Every post-reset slot has a stub so its vector remains diagnosable on 68000. */
+ .section .m68k_vector_table, "a"
+diff --git a/arch/m68k/include/vector_defs.h b/arch/m68k/include/vector_defs.h
+index 097b02de506..71d420d2154 100644
+--- a/arch/m68k/include/vector_defs.h
++++ b/arch/m68k/include/vector_defs.h
+@@ -9,11 +9,18 @@
+ /*
+  * Unguarded X-macro list included twice by vector_table.S. Entries must stay
+  * in ascending vector order. SYNC vectors stay in thread context; ASYNC
+- * vectors use ISR accounting and may reschedule on return.
++ * vectors use ISR accounting and may reschedule on return. GROUP0 is SYNC
++ * with the MC68000 bus/address error frame.
+  */
+ 
++/* The 68000 pushes a longer "group 0" frame for bus and address errors. */
++#ifdef CONFIG_M68K_EXCEPTION_FRAME_GROUP0
++M68K_EXC(M68K_VECTOR_BUS_ERROR,      buserr,   GROUP0)
++M68K_EXC(M68K_VECTOR_ADDRESS_ERROR,  addrerr,  GROUP0)
++#else
+ M68K_EXC(M68K_VECTOR_BUS_ERROR,      buserr,   SYNC)
+ M68K_EXC(M68K_VECTOR_ADDRESS_ERROR,  addrerr,  SYNC)
++#endif
+ M68K_EXC(M68K_VECTOR_ILLEGAL_INSTR,  illinst,  SYNC)
+ M68K_EXC(M68K_VECTOR_ZERO_DIVIDE,    zerodiv,  SYNC)
+ M68K_EXC(M68K_VECTOR_CHK,            chk,      SYNC)
+diff --git a/include/zephyr/arch/m68k/exception.h b/include/zephyr/arch/m68k/exception.h
+index 2e463b3d392..ca75f1f6d71 100644
+--- a/include/zephyr/arch/m68k/exception.h
++++ b/include/zephyr/arch/m68k/exception.h
+@@ -13,6 +13,7 @@
+ #define ZEPHYR_INCLUDE_ARCH_M68K_EXCEPTION_H_
+ 
+ #ifndef _ASMLANGUAGE
++#include <stdbool.h>
+ #include <zephyr/types.h>
+ #include <zephyr/toolchain.h>
+ 
+@@ -56,6 +57,123 @@ struct arch_esf {
+ #endif
+ } __packed __aligned(ARCH_STACK_PTR_ALIGN);
+ 
++/** Status register trace bit. */
++#define M68K_SR_TRACE               0x8000U
++
++/** @name MC68000 group 0 (bus/address error) status word
++ * @{
++ */
++/** R/W: 1 = read cycle, 0 = write cycle. */
++#define M68K_GROUP0_STATUS_READ     0x0010U
++/** I/N: 0 = instruction (fetch), 1 = not an instruction. */
++#define M68K_GROUP0_STATUS_NOT_INSN 0x0008U
++/** Function code FC2..FC0. */
++#define M68K_GROUP0_STATUS_FC_MASK  0x0007U
++/** @} */
++
++/**
++ * @brief MC68000 group 0 exception frame as seen by the C handler.
++ *
++ * On the 68000, bus and address errors push four extra words below SR and
++ * PC. The dedicated entry stub moves them below the saved registers, so
++ * @c esf is a normal @ref arch_esf and the extra words come first. The
++ * field order matches the hardware frame.
++ */
++struct arch_m68k_group0_frame {
++	/** Function code, I/N and R/W bits. */
++	uint16_t status;
++	/** Access address; the top 8 bits are undefined on a 24-bit bus. */
++	uint32_t access_address;
++	/** Instruction register: first word of the faulting instruction. */
++	uint16_t ir;
++	/** Common frame: saved scratch registers, vector, SR, PC. */
++	struct arch_esf esf;
++} __packed __aligned(ARCH_STACK_PTR_ALIGN);
++
++/** @name MC68010 format $8 special status word
++ * @{
++ */
++/** Frame format of the MC68010 bus/address error frame. */
++#define M68K_ESF_FORMAT_BUS_ERROR_68010 0x8U
++/** RR: rerun the faulted cycle (set by software). */
++#define M68K_SSW_RR                 0x8000U
++/** IF: fault on an instruction fetch. */
++#define M68K_SSW_IF                 0x2000U
++/** DF: fault on a data fetch. */
++#define M68K_SSW_DF                 0x1000U
++/** RM: read-modify-write cycle. */
++#define M68K_SSW_RM                 0x0800U
++/** HB: high-byte transfer. */
++#define M68K_SSW_HB                 0x0400U
++/** BY: byte transfer. */
++#define M68K_SSW_BY                 0x0200U
++/** RW: 1 = read cycle, 0 = write cycle. */
++#define M68K_SSW_RW                 0x0100U
++/** Function code FC2..FC0. */
++#define M68K_SSW_FC_MASK            0x0007U
++/** @} */
++
++/**
++ * @brief MC68010 format $8 extension that follows @ref arch_esf.
++ *
++ * On the 68010, bus and address errors push a 29-word frame. The
++ * format/vector word is the last field of @ref arch_esf and this
++ * extension follows it directly.
++ */
++struct arch_m68k_format8_ext {
++	/** Special status word. */
++	uint16_t ssw;
++	/** Fault address. */
++	uint32_t fault_address;
++	/** Unused, reserved. */
++	uint16_t reserved0;
++	/** Data output buffer. */
++	uint16_t data_out;
++	/** Unused, reserved. */
++	uint16_t reserved1;
++	/** Data input buffer. */
++	uint16_t data_in;
++	/** Unused, reserved. */
++	uint16_t reserved2;
++	/** Instruction input buffer. */
++	uint16_t insn_in;
++	/** Processor-internal state. */
++	uint16_t internal[16];
++} __packed __aligned(ARCH_STACK_PTR_ALIGN);
++
++/** Decoded bus error or address error. */
++struct arch_m68k_bus_fault {
++	/** Access (68000) or fault (68010) address. */
++	uint32_t address;
++	/** Stacked PC. 68000 group 0: 2..10 bytes past the faulting opcode. */
++	uint32_t pc;
++	/** Stacked SR. */
++	uint16_t sr;
++	/** Raw status: 68000 group 0 status word or 68010 SSW. */
++	uint16_t status;
++	/** 68000: instruction register; 68010: instruction input buffer. */
++	uint16_t ir;
++	/** Function code of the faulted cycle (0..7). */
++	uint8_t fc;
++	/** True for a read cycle, false for a write cycle. */
++	bool read;
++	/** True if the faulted cycle was an instruction fetch. */
++	bool insn_fetch;
++};
++
++/**
++ * @brief Decode a bus error or address error frame.
++ *
++ * @param esf Exception frame passed to the fatal error path or a handler.
++ * @param fault Filled in on success.
++ *
++ * @retval 0 @p esf is a bus or address error and @p fault is valid.
++ * @retval -EINVAL @p esf is NULL or not a bus/address error frame that this
++ *         CPU can decode.
++ */
++int arch_m68k_bus_fault_get(const struct arch_esf *esf,
++			    struct arch_m68k_bus_fault *fault);
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/tests/arch/m68k/common/m68k_test_frames.S b/tests/arch/m68k/common/m68k_test_frames.S
+new file mode 100644
+index 00000000000..4cf74c8316b
+--- /dev/null
++++ b/tests/arch/m68k/common/m68k_test_frames.S
+@@ -0,0 +1,190 @@
++/*
++ * Copyright (c) 2026 The Zephyr Project Contributors
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#include <zephyr/toolchain.h>
++#include <zephyr/linker/sections.h>
++#include "m68k_test_frames.h"
++
++GTEXT(m68k_test_raise_bus_fault)
++GTEXT(m68k_test_raise_interrupt)
++GTEXT(m68k_test_get_sr)
++
++/* (vector, address, status, ir, sr, pc), all passed as longs */
++SECTION_FUNC(TEXT, m68k_test_raise_bus_fault)
++	movea.l	4(%sp),%a1		/* vector */
++	move.l	8(%sp),%d1		/* address */
++	move.w	14(%sp),%d2		/* status / SSW */
++	move.w	18(%sp),%d3		/* ir / instruction input buffer */
++	move.w	22(%sp),%d4		/* sr */
++	move.l	24(%sp),%d5		/* pc */
++
++#if defined(CONFIG_M68K_EXCEPTION_FRAME_HAS_FORMAT_WORD)
++	/* MC68010 format $8, 29 words, built from the top down. */
++	moveq	#15,%d0
++1:	clr.w	-(%sp)			/* internal information */
++	dbra	%d0,1b
++	move.w	%d3,-(%sp)		/* instruction input buffer */
++	clr.w	-(%sp)
++	move.w	#0xd1d1,-(%sp)		/* data input buffer */
++	clr.w	-(%sp)
++	move.w	#0xd0d0,-(%sp)		/* data output buffer */
++	clr.w	-(%sp)
++	move.l	%d1,-(%sp)		/* fault address */
++	move.w	%d2,-(%sp)		/* special status word */
++	move.l	%a1,%d0
++	lsl.w	#2,%d0
++	ori.w	#0x8000,%d0
++	move.w	%d0,-(%sp)		/* format $8 / vector offset */
++	move.l	%d5,-(%sp)		/* pc */
++	move.w	%d4,-(%sp)		/* sr */
++#else
++	/* MC68000 group 0 frame. */
++	move.l	%d5,-(%sp)		/* pc */
++	move.w	%d4,-(%sp)		/* sr */
++	move.w	%d3,-(%sp)		/* instruction register */
++	move.l	%d1,-(%sp)		/* access address */
++	move.w	%d2,-(%sp)		/* R/W, I/N, FC */
++#endif
++
++	move.l	%a1,%d0
++	lsl.l	#2,%d0
++	movea.l	%d0,%a1
++	move.l	(%a1),-(%sp)		/* handler from the vector table */
++
++	move.l	#M68K_TEST_D0,%d0
++	move.l	#M68K_TEST_D1,%d1
++	movea.l	#M68K_TEST_A0,%a0
++	movea.l	#M68K_TEST_A1,%a1
++	rts
++
++/* (vector) */
++SECTION_FUNC(TEXT, m68k_test_raise_interrupt)
++	move.l	4(%sp),%d0
++	move.l	(%sp)+,%a0		/* return address = interrupted PC */
++	movem.l	%d2,-(%sp)		/* keep the caller's d2 */
++	move.w	%sr,%d1
++#if defined(CONFIG_M68K_EXCEPTION_FRAME_HAS_FORMAT_WORD)
++	move.l	%d0,%d2
++	lsl.w	#2,%d2
++	move.w	%d2,-(%sp)		/* format 0 / vector offset */
++#endif
++	pea	1f
++	move.w	%d1,-(%sp)		/* interrupted sr */
++	ori.w	#0x0700,%sr		/* the CPU raises IPL to the level */
++	lsl.l	#2,%d0
++	movea.l	%d0,%a1
++	move.l	(%a1),-(%sp)
++	rts
++1:	movem.l	(%sp)+,%d2
++	jmp	(%a0)
++
++SECTION_FUNC(TEXT, m68k_test_get_sr)
++	moveq	#0,%d0
++	move.w	%sr,%d0
++	rts
++
++#ifdef CONFIG_M68K_FAULT_RECOVERY
++GTEXT(m68k_test_catch_preserves_regs)
++GTEXT(arch_m68k_fault_catch)
++
++#define PAT(n) (0x5a5a0000 + (n))
++
++SECTION_FUNC(TEXT, m68k_test_catch_preserves_regs)
++	movem.l	%d2-%d7/%a2-%a6,-(%sp)
++
++	move.l	#PAT(0),%d2
++	move.l	#PAT(1),%d3
++	move.l	#PAT(2),%d4
++	move.l	#PAT(3),%d5
++	move.l	#PAT(4),%d6
++	move.l	#PAT(5),%d7
++	movea.l	#PAT(6),%a2
++	movea.l	#PAT(7),%a3
++	movea.l	#PAT(8),%a4
++	movea.l	#PAT(9),%a5
++	movea.l	#PAT(10),%a6
++
++	move.l	%sp,saved_sp
++	pea	test_ctx
++	jbsr	arch_m68k_fault_catch
++	addq.l	#4,%sp
++	tst.l	%d0
++	bne	2f
++
++	/* Armed: trash every register, then fault. */
++	moveq	#-1,%d2
++	moveq	#-1,%d3
++	moveq	#-1,%d4
++	moveq	#-1,%d5
++	moveq	#-1,%d6
++	moveq	#-1,%d7
++	movea.l	%d2,%a2
++	movea.l	%d2,%a3
++	movea.l	%d2,%a4
++	movea.l	%d2,%a5
++	movea.l	%d2,%a6
++	moveq	#0,%d0
++	move.w	%sr,%d0
++	pea	0x00001234		/* pc */
++	move.l	%d0,-(%sp)		/* sr */
++	pea	0x00002080		/* ir */
++	pea	0x0000000d		/* status */
++	pea	0x00fff124		/* address */
++	pea	2			/* bus error */
++	jbsr	m68k_test_raise_bus_fault
++	/* not reached */
++
++2:	moveq	#0,%d1
++	cmp.l	#PAT(0),%d2
++	beq	3f
++	bset	#0,%d1
++3:	cmp.l	#PAT(1),%d3
++	beq	3f
++	bset	#1,%d1
++3:	cmp.l	#PAT(2),%d4
++	beq	3f
++	bset	#2,%d1
++3:	cmp.l	#PAT(3),%d5
++	beq	3f
++	bset	#3,%d1
++3:	cmp.l	#PAT(4),%d6
++	beq	3f
++	bset	#4,%d1
++3:	cmp.l	#PAT(5),%d7
++	beq	3f
++	bset	#5,%d1
++3:	cmpa.l	#PAT(6),%a2
++	beq	3f
++	bset	#6,%d1
++3:	cmpa.l	#PAT(7),%a3
++	beq	3f
++	bset	#7,%d1
++3:	cmpa.l	#PAT(8),%a4
++	beq	3f
++	bset	#8,%d1
++3:	cmpa.l	#PAT(9),%a5
++	beq	3f
++	bset	#9,%d1
++3:	cmpa.l	#PAT(10),%a6
++	beq	3f
++	bset	#10,%d1
++3:	cmpa.l	saved_sp,%sp
++	beq	3f
++	bset	#11,%d1
++3:	swap	%d0
++	clr.w	%d0
++	or.l	%d1,%d0
++
++	movem.l	(%sp)+,%d2-%d7/%a2-%a6
++	rts
++
++.section .bss.m68k_test_frames,"aw",@nobits
++.balign 4
++saved_sp:
++	.space	4
++test_ctx:
++	.space	256		/* >= sizeof(struct arch_m68k_fault_ctx) */
++#endif /* CONFIG_M68K_FAULT_RECOVERY */
+diff --git a/tests/arch/m68k/common/m68k_test_frames.h b/tests/arch/m68k/common/m68k_test_frames.h
+new file mode 100644
+index 00000000000..120bca67b98
+--- /dev/null
++++ b/tests/arch/m68k/common/m68k_test_frames.h
+@@ -0,0 +1,59 @@
++/*
++ * Copyright (c) 2026 The Zephyr Project Contributors
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#ifndef ZEPHYR_TESTS_ARCH_M68K_COMMON_M68K_TEST_FRAMES_H_
++#define ZEPHYR_TESTS_ARCH_M68K_COMMON_M68K_TEST_FRAMES_H_
++
++/*
++ * QEMU's m68000/m68010 models never raise a bus error (only its 68040 model
++ * reports failed transactions) and perform misaligned word/long accesses
++ * without an address error. These helpers therefore build the exception
++ * frame the real CPU would push and enter the handler through the vector
++ * table, exactly like the hardware does.
++ */
++
++/* Scratch register values at the synthesized fault. */
++#define M68K_TEST_D0 0xd0000001U
++#define M68K_TEST_D1 0xd1000002U
++#define M68K_TEST_A0 0xa0000003U
++#define M68K_TEST_A1 0xa1000004U
++
++#ifndef _ASMLANGUAGE
++#include <stdint.h>
++
++/*
++ * Push a bus/address error frame and jump through vector @p vector.
++ * On the 68000 this is the group 0 frame with @p status as the
++ * FC/I-N/R-W word; on the 68010 a format $8 frame with @p status as the
++ * special status word. d0/d1/a0/a1 hold M68K_TEST_* at the "fault".
++ * Callee-saved registers are clobbered. Does not return normally.
++ */
++void m68k_test_raise_bus_fault(unsigned int vector, uint32_t address,
++			       unsigned int status, unsigned int ir,
++			       unsigned int sr, uint32_t pc);
++
++/*
++ * Push an interrupt frame (SR, PC = return address and, on the 68010, a
++ * format 0 word) for autovector @p vector, raise IPL to 7 as the CPU does
++ * for an NMI, and jump through the vector table. Returns when the handler
++ * executes RTE.
++ */
++void m68k_test_raise_interrupt(unsigned int vector);
++
++/* Read the status register. */
++unsigned int m68k_test_get_sr(void);
++
++/*
++ * Load known values into d2-d7/a2-a6, arm a recovery point, clobber all
++ * registers and raise a bus error. Returns (vector << 16) | mismatch, where
++ * bit n (0..10) of mismatch flags a wrong d2..d7/a2..a6 after recovery and
++ * bit 11 a stack pointer that differs from the one at the catch point.
++ */
++uint32_t m68k_test_catch_preserves_regs(void);
++
++#endif /* _ASMLANGUAGE */
++
++#endif /* ZEPHYR_TESTS_ARCH_M68K_COMMON_M68K_TEST_FRAMES_H_ */
+diff --git a/tests/arch/m68k/fatal/CMakeLists.txt b/tests/arch/m68k/fatal/CMakeLists.txt
+index eea1c048871..de6cf40911e 100644
+--- a/tests/arch/m68k/fatal/CMakeLists.txt
++++ b/tests/arch/m68k/fatal/CMakeLists.txt
+@@ -4,4 +4,5 @@ cmake_minimum_required(VERSION 3.20.0)
+ find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
+ project(m68k_fatal)
+ 
+-target_sources(app PRIVATE src/main.c)
++target_sources(app PRIVATE src/main.c ../common/m68k_test_frames.S)
++target_include_directories(app PRIVATE ../common)
+diff --git a/tests/arch/m68k/fatal/Kconfig b/tests/arch/m68k/fatal/Kconfig
+index d8a53260784..45ac368de13 100644
+--- a/tests/arch/m68k/fatal/Kconfig
++++ b/tests/arch/m68k/fatal/Kconfig
+@@ -11,6 +11,12 @@ config TEST_M68K_FATAL_ILLEGAL_INSTRUCTION
+ config TEST_M68K_FATAL_UNHANDLED_TRAP
+ 	bool "Unhandled TRAP #0"
+ 
++config TEST_M68K_FATAL_BUS_ERROR
++	bool "Bus error (synthesized frame)"
++
++config TEST_M68K_FATAL_ADDRESS_ERROR
++	bool "Address error (synthesized frame)"
++
+ endchoice
+ 
+ source "Kconfig.zephyr"
+diff --git a/tests/arch/m68k/fatal/src/main.c b/tests/arch/m68k/fatal/src/main.c
+index 5597110be62..fad5b1e28e1 100644
+--- a/tests/arch/m68k/fatal/src/main.c
++++ b/tests/arch/m68k/fatal/src/main.c
+@@ -6,10 +6,22 @@
+ 
+ #include <zephyr/kernel.h>
+ 
++#include "m68k_test_frames.h"
++
+ int main(void)
+ {
+ #if defined(CONFIG_TEST_M68K_FATAL_ILLEGAL_INSTRUCTION)
+ 	__asm__ volatile (".word 0x4afc");
++#elif defined(CONFIG_TEST_M68K_FATAL_BUS_ERROR)
++	/* Supervisor data write to 0xfff124 by "move.l d0,(a0)". */
++	m68k_test_raise_bus_fault(2, 0x00fff124,
++				  IS_ENABLED(CONFIG_CPU_M68000) ? 0x000d : 0x0005,
++				  0x2080, 0x2704, 0x0001234a);
++#elif defined(CONFIG_TEST_M68K_FATAL_ADDRESS_ERROR)
++	/* Supervisor data read of a word at 0x1001 by "move.w (a0),d0". */
++	m68k_test_raise_bus_fault(3, 0x00001001,
++				  IS_ENABLED(CONFIG_CPU_M68000) ? 0x001d : 0x1105,
++				  0x3010, 0x2000, 0x00004566);
+ #else
+ 	__asm__ volatile ("trap #0");
+ #endif
+diff --git a/tests/arch/m68k/fatal/tests.yaml b/tests/arch/m68k/fatal/tests.yaml
+index ad7823a2d3d..221a12cf21c 100644
+--- a/tests/arch/m68k/fatal/tests.yaml
++++ b/tests/arch/m68k/fatal/tests.yaml
+@@ -44,3 +44,55 @@ tests:
+       regex:
+         - "vector: 32  pc: 0x[0-9a-f]+  sr: 0x[0-9a-f]+"
+         - "format/vector: 0x0080"
++  arch.m68k.fatal.bus_error.m68000:
++    platform_allow:
++      - qemu_m68k/qemu_virt_m68k_m68000
++    extra_configs:
++      - CONFIG_TEST_M68K_FATAL_BUS_ERROR=y
++    harness_config:
++      type: multi_line
++      regex:
++        - "vector: 2  pc: 0x0001234a  sr: 0x2704"
++        - "bus error: write data  addr: 0x00fff124  fc: 5 \\(supervisor data\\)"
++        - "status: 0x000d  ir: 0x2080"
++        - "d0: 0xd0000001  d1: 0xd1000002  a0: 0xa0000003  a1: 0xa1000004"
++        - "ZEPHYR FATAL ERROR 0: CPU exception"
++  arch.m68k.fatal.bus_error.m68010:
++    platform_allow:
++      - qemu_m68k/qemu_virt_m68k_m68010
++    extra_configs:
++      - CONFIG_TEST_M68K_FATAL_BUS_ERROR=y
++    harness_config:
++      type: multi_line
++      regex:
++        - "vector: 2  pc: 0x0001234a  sr: 0x2704"
++        - "format/vector: 0x8008"
++        - "bus error: write data  addr: 0x00fff124  fc: 5 \\(supervisor data\\)"
++        - "ssw: 0x0005  insn in: 0x2080"
++        - "d0: 0xd0000001  d1: 0xd1000002  a0: 0xa0000003  a1: 0xa1000004"
++        - "ZEPHYR FATAL ERROR 0: CPU exception"
++  arch.m68k.fatal.address_error.m68000:
++    platform_allow:
++      - qemu_m68k/qemu_virt_m68k_m68000
++    extra_configs:
++      - CONFIG_TEST_M68K_FATAL_ADDRESS_ERROR=y
++    harness_config:
++      type: multi_line
++      regex:
++        - "vector: 3  pc: 0x00004566  sr: 0x2000"
++        - "address error: read data  addr: 0x00001001  fc: 5 \\(supervisor data\\)"
++        - "status: 0x001d  ir: 0x3010"
++        - "ZEPHYR FATAL ERROR 0: CPU exception"
++  arch.m68k.fatal.address_error.m68010:
++    platform_allow:
++      - qemu_m68k/qemu_virt_m68k_m68010
++    extra_configs:
++      - CONFIG_TEST_M68K_FATAL_ADDRESS_ERROR=y
++    harness_config:
++      type: multi_line
++      regex:
++        - "vector: 3  pc: 0x00004566  sr: 0x2000"
++        - "format/vector: 0x800c"
++        - "address error: read data  addr: 0x00001001  fc: 5 \\(supervisor data\\)"
++        - "ssw: 0x1105  insn in: 0x3010"
++        - "ZEPHYR FATAL ERROR 0: CPU exception"
+-- 
+2.47.3
+

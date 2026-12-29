@@ -1,0 +1,78 @@
+# SPDX-License-Identifier: Apache-2.0
+
+config SWIM_FLOPPY
+	bool "SWIM / IWM floppy disk driver"
+	default y
+	depends on DT_HAS_APPLE_MAC_SWIM_ENABLED
+	select MAC_FLOPPY_CODEC
+	help
+	  Internal floppy drive(s) of the Macintosh SE FDHD / Classic through
+	  the SWIM: 400K/800K GCR disks in IWM mode, 720K/1440K MFM disks in
+	  ISM mode (SuperDrive). Reads whole tracks into a track cache,
+	  writes single sectors (write-through). Registers the disk_access
+	  disk "FLOPPY" with CONFIG_DISK_ACCESS (FAT: "/FLOPPY:") and offers
+	  <mac/swim.h> for raw block access.
+
+if SWIM_FLOPPY
+
+module = SWIM_FLOPPY
+module-str = swim_floppy
+source "subsys/logging/Kconfig.template.log_config"
+
+config SWIM_FLOPPY_WRITE
+	bool "Write support"
+	default y
+	help
+	  Write single 512-byte blocks (GCR and MFM). Without it the disk is
+	  read-only (disk status reports write protection).
+
+config SWIM_FLOPPY_THREAD_PRIORITY
+	int "Priority of the floppy thread (insert detection, motor off)"
+	default 10
+	help
+	  Disk changes are detected and announced, and the motor is turned
+	  off after motor-off-ms, by a work queue thread of this priority.
+
+config SWIM_FLOPPY_THREAD_STACK_SIZE
+	int "Stack size of the floppy thread"
+	default 2048
+
+config SWIM_FLOPPY_ANNOUNCE
+	bool "Announce disk changes on the shell"
+	default y
+	depends on SHELL
+	help
+	  When a disk is inserted, look at it (format, HFS volume name or FAT
+	  label) and print a line on the shell; also print when it goes.
+
+config SWIM_FLOPPY_SHELL
+	bool "Shell commands (floppy status|eject|read|sum|fill|ls|cat ...)"
+	default y
+	depends on SHELL
+	select CRC
+	select MAC_HFS
+
+config SWIM_FLOPPY_FATFS
+	bool "Mount FAT disks in the floppy shell commands"
+	default y
+	depends on SWIM_FLOPPY_SHELL && ZEPHYR_FATFS_MODULE
+	select FILE_SYSTEM
+	select FAT_FILESYSTEM_ELM
+	help
+	  floppy mount / ls / cat mount a FAT disk at /FLOPPY: through
+	  Zephyr's file system API and ELM FatFs (on when the fatfs west
+	  module is in the build; 8.3 names). HFS disks are read by the
+	  built-in reader in any case.
+
+# FatFs knows its disks by volume name: make the floppy one of them.
+configdefault FS_FATFS_CUSTOM_MOUNT_POINT_COUNT
+	default 1 if SWIM_FLOPPY_FATFS
+
+configdefault FS_FATFS_CUSTOM_MOUNT_POINTS
+	default "FLOPPY" if SWIM_FLOPPY_FATFS
+
+config SWIM_FLOPPY_INIT_PRIORITY
+	int "Init priority"
+	default 80
+
+endif # SWIM_FLOPPY

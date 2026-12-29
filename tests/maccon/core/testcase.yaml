@@ -1,0 +1,8 @@
+tests:
+  maccon.core:
+    tags: maccon
+    platform_allow:
+      - native_sim
+      - qemu_m68k/qemu_virt_m68k_m68000
+    integration_platforms:
+      - native_sim

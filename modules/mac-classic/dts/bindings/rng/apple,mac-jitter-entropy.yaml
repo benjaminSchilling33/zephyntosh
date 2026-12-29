@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Entropy pool for the compact Macintosh, which has no hardware RNG.
+
+  Mixes the boot-time RTC value and other ZBoot boot-info fields, the VIA
+  Timer 2 cycle count sampled at events whose timing comes from a clock
+  other than the Mac's crystal (ADB transceiver interrupts, key presses,
+  SCSI phase changes of the BlueSCSI, received Ethernet frames) and the
+  DaynaPORT MAC address. NOT cryptographically secure: good enough for TCP
+  initial sequence numbers, ephemeral ports and DHCP transaction ids.
+
+compatible: "apple,mac-jitter-entropy"
+
+include: base.yaml

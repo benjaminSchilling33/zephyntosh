@@ -1,0 +1,5 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* The sample also echoes mouse moves; the boards enable only the keyboard. */
+&adb_mouse {
+	status = "okay";
+};

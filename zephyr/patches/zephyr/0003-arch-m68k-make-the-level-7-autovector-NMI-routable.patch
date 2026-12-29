@@ -1,0 +1,414 @@
+From ae71954531d55502382fae4160e123b4ae4739fb Mon Sep 17 00:00:00 2001
+From: Benjamin Schilling <benjaminschilling33@gmail.com>
+Date: Mon, 28 Dec 2026 14:17:24 +0100
+Subject: [PATCH 3/6] arch: m68k: make the level 7 autovector (NMI) routable
+
+The level 7 autovector was reserved and always ended in a spurious-IRQ
+fatal error. On the compact Macintosh it is raised by the interrupt
+("programmer's") switch, which a board may want to use, e.g. to dump
+state.
+
+Make M68K_IRQ_AUTOVECTOR(7) connectable with IRQ_CONNECT(). If nothing
+is connected, the weak z_m68k_nmi_handler() runs; its default prints
+"NMI" and raises K_ERR_SPURIOUS_IRQ, so the behavior without a board
+hook stays fatal.
+
+The NMI interrupts code holding irq_lock() (IPL 7), which may be inside
+the scheduler or hold a spinlock. z_m68k_isr_exit() therefore gets the
+exception frame and never switches threads when the interrupted context
+ran at IPL 7. Interrupts that hit code with a lower IPL still reschedule
+as before.
+
+Tests: arch.m68k.nmi connects an ISR to the level 7 autovector and
+checks that it runs at IPL 7 in ISR context, that it reschedules when
+the interrupted code was unlocked and that it does not when the code
+held irq_lock(). arch.m68k.fatal.nmi checks the default fatal path.
+
+Signed-off-by: Benjamin Schilling <benjaminschilling33@gmail.com>
+---
+ arch/m68k/core/exception.S           |   6 +-
+ arch/m68k/core/exception.c           |  26 +++++--
+ arch/m68k/core/fatal.c               |   7 ++
+ arch/m68k/core/irq.c                 |  14 ++--
+ include/zephyr/arch/m68k/exception.h |  18 +++++
+ tests/arch/m68k/fatal/Kconfig        |   3 +
+ tests/arch/m68k/fatal/src/main.c     |   2 +
+ tests/arch/m68k/fatal/tests.yaml     |  12 +++
+ tests/arch/m68k/nmi/CMakeLists.txt   |   8 ++
+ tests/arch/m68k/nmi/prj.conf         |   3 +
+ tests/arch/m68k/nmi/src/main.c       | 108 +++++++++++++++++++++++++++
+ tests/arch/m68k/nmi/testcase.yaml    |  11 +++
+ 12 files changed, 206 insertions(+), 12 deletions(-)
+ create mode 100644 tests/arch/m68k/nmi/CMakeLists.txt
+ create mode 100644 tests/arch/m68k/nmi/prj.conf
+ create mode 100644 tests/arch/m68k/nmi/src/main.c
+ create mode 100644 tests/arch/m68k/nmi/testcase.yaml
+
+diff --git a/arch/m68k/core/exception.S b/arch/m68k/core/exception.S
+index 8ef97929318..8c2808087a2 100644
+--- a/arch/m68k/core/exception.S
++++ b/arch/m68k/core/exception.S
+@@ -95,11 +95,13 @@ SECTION_FUNC(TEXT, z_m68k_exc_entry_async)
+ 	jbsr	z_m68k_exc_handle_async
+ 	adda.l	#4,%sp
+ 
+-	suba.l	#4,%sp
++	movea.l	%sp,%a1			/* esf */
++	suba.l	#4,%sp			/* old thread slot */
+ 	movea.l	%sp,%a0
++	move.l	%a1,-(%sp)
+ 	move.l	%a0,-(%sp)
+ 	jbsr	z_m68k_isr_exit
+-	adda.l	#4,%sp
++	addq.l	#8,%sp
+ 
+ 	/*
+ 	 * A switch returns here when the interrupted thread runs again, with its
+diff --git a/arch/m68k/core/exception.c b/arch/m68k/core/exception.c
+index a39ce5ae4b8..5a7cdc969bb 100644
+--- a/arch/m68k/core/exception.c
++++ b/arch/m68k/core/exception.c
+@@ -103,9 +103,13 @@ void z_m68k_exc_handle_async(struct arch_esf *esf)
+ 	const unsigned int vector = esf->vector;
+ 	const struct _isr_table_entry *entry = &_sw_isr_table[vector];
+ 
++	if ((vector == M68K_VECTOR_NMI) && (entry->isr == z_irq_spurious)) {
++		z_m68k_nmi_handler(esf);
++		return;
++	}
++
+ 	if ((vector == M68K_VECTOR_UNINITIALIZED_INTERRUPT) ||
+-	    (vector == M68K_VECTOR_SPURIOUS) ||
+-	    (vector == M68K_VECTOR_NMI) || (entry->isr == z_irq_spurious)) {
++	    (vector == M68K_VECTOR_SPURIOUS) || (entry->isr == z_irq_spurious)) {
+ 		z_m68k_fatal_error(K_ERR_SPURIOUS_IRQ, esf);
+ 		return;
+ 	}
+@@ -123,10 +127,11 @@ void z_m68k_isr_enter(void)
+ }
+ 
+ /*
+- * Only the outermost interrupt may reschedule. Capture _current before
++ * Only the outermost interrupt of a context with interrupts enabled may
++ * reschedule. Capture _current before
+  * z_sched_next_handle() can replace it.
+  */
+-void *z_m68k_isr_exit(struct k_thread **old_thread)
++void *z_m68k_isr_exit(struct k_thread **old_thread, const struct arch_esf *esf)
+ {
+ 	if (IS_ENABLED(CONFIG_TRACING_ISR)) {
+ 		sys_trace_isr_exit();
+@@ -134,7 +139,18 @@ void *z_m68k_isr_exit(struct k_thread **old_thread)
+ 
+ 	_current_cpu->nested--;
+ 
+-	if (_current_cpu->nested == 0) {
++	/*
++	 * Only the NMI can interrupt code running at IPL 7. That code may hold
++	 * a spinlock or be inside the scheduler, so never switch away from it.
++	 *
++	 * An NMI that arrives after the CPU accepted a lower-level interrupt
++	 * but before its stub ran "ori.w #0x0700,%sr" sees nested == 0 and
++	 * an IPL below 7. Switching is still safe there: nothing of that
++	 * interrupt has run yet, and its hardware frame stays on the
++	 * interrupted thread's stack until that thread runs again.
++	 */
++	if ((_current_cpu->nested == 0) &&
++	    ((esf->sr & M68K_SR_IPL_MASK) != M68K_SR_IPL_MASK)) {
+ 		struct k_thread *curr = _current;
+ 
+ 		z_check_stack_sentinel();
+diff --git a/arch/m68k/core/fatal.c b/arch/m68k/core/fatal.c
+index 786736bdefe..80523637f2a 100644
+--- a/arch/m68k/core/fatal.c
++++ b/arch/m68k/core/fatal.c
+@@ -67,3 +67,10 @@ void z_m68k_fatal_error(unsigned int reason, const struct arch_esf *esf)
+ 
+ 	z_fatal_error(reason, esf);
+ }
++
++/* Default for an unconnected level 7 autovector: report and treat as fatal. */
++__weak void z_m68k_nmi_handler(const struct arch_esf *esf)
++{
++	EXCEPTION_DUMP("NMI: level 7 autovector without a handler");
++	z_m68k_fatal_error(K_ERR_SPURIOUS_IRQ, esf);
++}
+diff --git a/arch/m68k/core/irq.c b/arch/m68k/core/irq.c
+index df5a4ae81b5..b2ca7cf77dd 100644
+--- a/arch/m68k/core/irq.c
++++ b/arch/m68k/core/irq.c
+@@ -30,8 +30,7 @@ static void m68k_nonconnectable_vector(const void *arg)
+ 	printk("m68k: non-connectable CPU vector %u entered IRQ dispatch\n", vector);
+ 
+ 	if ((vector == M68K_VECTOR_UNINITIALIZED_INTERRUPT) ||
+-	    (vector == M68K_VECTOR_SPURIOUS) ||
+-	    (vector == M68K_VECTOR_NMI)) {
++	    (vector == M68K_VECTOR_SPURIOUS)) {
+ 		reason = K_ERR_SPURIOUS_IRQ;
+ 	}
+ 
+@@ -40,7 +39,7 @@ static void m68k_nonconnectable_vector(const void *arg)
+ 
+ BUILD_ASSERT((M68K_VECTOR_SPURIOUS + 1) == 25,
+ 	     "update the low reserved-vector declaration count");
+-BUILD_ASSERT((M68K_VECTOR_RESERVED_HIGH_LAST - M68K_VECTOR_NMI + 1) == 33,
++BUILD_ASSERT((M68K_VECTOR_RESERVED_HIGH_LAST - M68K_VECTOR_TRAP_BASE + 1) == 32,
+ 	     "update the high reserved-vector declaration count");
+ 
+ #define M68K_RESERVE_VECTOR(index, base)                                            \
+@@ -49,7 +48,12 @@ BUILD_ASSERT((M68K_VECTOR_RESERVED_HIGH_LAST - M68K_VECTOR_NMI + 1) == 33,
+ 
+ LISTIFY(25, M68K_RESERVE_VECTOR, (), M68K_VECTOR_RESET_SP)
+ 
+-LISTIFY(33, M68K_RESERVE_VECTOR, (), M68K_VECTOR_NMI)
++/*
++ * The level 7 autovector (NMI) stays connectable: a board can route e.g. the
++ * Macintosh interrupt/programmer's switch to an ISR. Unconnected, it goes to
++ * z_m68k_nmi_handler().
++ */
++LISTIFY(32, M68K_RESERVE_VECTOR, (), M68K_VECTOR_TRAP_BASE)
+ 
+ #undef M68K_RESERVE_VECTOR
+ 
+@@ -124,7 +128,7 @@ int arch_irq_is_enabled(unsigned int irq)
+ static bool m68k_first_level_irq_is_connectable(unsigned int vector)
+ {
+ 	return ((vector >= M68K_VECTOR_AUTOVEC_FIRST) &&
+-		(vector <= M68K_VECTOR_MASKABLE_AUTOVEC_LAST)) ||
++		(vector <= M68K_VECTOR_AUTOVEC_LAST)) ||
+ 	       ((vector >= M68K_VECTOR_USER_BASE) &&
+ 		(vector <= M68K_VECTOR_USER_LAST));
+ }
+diff --git a/include/zephyr/arch/m68k/exception.h b/include/zephyr/arch/m68k/exception.h
+index ca75f1f6d71..6b442bd5714 100644
+--- a/include/zephyr/arch/m68k/exception.h
++++ b/include/zephyr/arch/m68k/exception.h
+@@ -174,6 +174,24 @@ struct arch_m68k_bus_fault {
+ int arch_m68k_bus_fault_get(const struct arch_esf *esf,
+ 			    struct arch_m68k_bus_fault *fault);
+ 
++/**
++ * @brief Level 7 autovector (NMI) hook.
++ *
++ * Called when the level 7 autovector is taken and no ISR is connected to it
++ * with IRQ_CONNECT(M68K_IRQ_AUTOVECTOR(7), ...). The default reports
++ * "NMI" and raises a K_ERR_SPURIOUS_IRQ fatal error. A SoC or board may
++ * override this weak function, e.g. to dump state when the Macintosh
++ * interrupt (programmer's) switch is pressed, and return to resume.
++ *
++ * The NMI interrupts code even while it holds irq_lock(), so neither an
++ * override nor a connected ISR may use kernel services that take kernel
++ * locks. The arch never reschedules on return from an interrupt that hit
++ * code running at IPL 7.
++ *
++ * @param esf Exception frame of the interrupted context.
++ */
++void z_m68k_nmi_handler(const struct arch_esf *esf);
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/tests/arch/m68k/fatal/Kconfig b/tests/arch/m68k/fatal/Kconfig
+index 45ac368de13..cafc4cbe4be 100644
+--- a/tests/arch/m68k/fatal/Kconfig
++++ b/tests/arch/m68k/fatal/Kconfig
+@@ -17,6 +17,9 @@ config TEST_M68K_FATAL_BUS_ERROR
+ config TEST_M68K_FATAL_ADDRESS_ERROR
+ 	bool "Address error (synthesized frame)"
+ 
++config TEST_M68K_FATAL_NMI
++	bool "Unconnected level 7 autovector (NMI)"
++
+ endchoice
+ 
+ source "Kconfig.zephyr"
+diff --git a/tests/arch/m68k/fatal/src/main.c b/tests/arch/m68k/fatal/src/main.c
+index fad5b1e28e1..501efa1567b 100644
+--- a/tests/arch/m68k/fatal/src/main.c
++++ b/tests/arch/m68k/fatal/src/main.c
+@@ -22,6 +22,8 @@ int main(void)
+ 	m68k_test_raise_bus_fault(3, 0x00001001,
+ 				  IS_ENABLED(CONFIG_CPU_M68000) ? 0x001d : 0x1105,
+ 				  0x3010, 0x2000, 0x00004566);
++#elif defined(CONFIG_TEST_M68K_FATAL_NMI)
++	m68k_test_raise_interrupt(31);
+ #else
+ 	__asm__ volatile ("trap #0");
+ #endif
+diff --git a/tests/arch/m68k/fatal/tests.yaml b/tests/arch/m68k/fatal/tests.yaml
+index 221a12cf21c..93d51c2a508 100644
+--- a/tests/arch/m68k/fatal/tests.yaml
++++ b/tests/arch/m68k/fatal/tests.yaml
+@@ -96,3 +96,15 @@ tests:
+         - "address error: read data  addr: 0x00001001  fc: 5 \\(supervisor data\\)"
+         - "ssw: 0x1105  insn in: 0x3010"
+         - "ZEPHYR FATAL ERROR 0: CPU exception"
++  arch.m68k.fatal.nmi:
++    platform_allow:
++      - qemu_m68k/qemu_virt_m68k_m68000
++      - qemu_m68k/qemu_virt_m68k_m68010
++    extra_configs:
++      - CONFIG_TEST_M68K_FATAL_NMI=y
++    harness_config:
++      type: multi_line
++      regex:
++        - "NMI: level 7 autovector without a handler"
++        - "vector: 31  pc: 0x[0-9a-f]+  sr: 0x2[0-7][0-9a-f]{2}"
++        - "ZEPHYR FATAL ERROR 1: Unhandled interrupt"
+diff --git a/tests/arch/m68k/nmi/CMakeLists.txt b/tests/arch/m68k/nmi/CMakeLists.txt
+new file mode 100644
+index 00000000000..3be67c8bdd9
+--- /dev/null
++++ b/tests/arch/m68k/nmi/CMakeLists.txt
+@@ -0,0 +1,8 @@
++# SPDX-License-Identifier: Apache-2.0
++
++cmake_minimum_required(VERSION 3.20.0)
++find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
++project(m68k_nmi)
++
++target_sources(app PRIVATE src/main.c ../common/m68k_test_frames.S)
++target_include_directories(app PRIVATE ../common)
+diff --git a/tests/arch/m68k/nmi/prj.conf b/tests/arch/m68k/nmi/prj.conf
+new file mode 100644
+index 00000000000..766643d29a0
+--- /dev/null
++++ b/tests/arch/m68k/nmi/prj.conf
+@@ -0,0 +1,3 @@
++CONFIG_ZTEST=y
++# Preemptible test thread so that an ISR can switch to the helper thread.
++CONFIG_ZTEST_THREAD_PRIORITY=5
+diff --git a/tests/arch/m68k/nmi/src/main.c b/tests/arch/m68k/nmi/src/main.c
+new file mode 100644
+index 00000000000..e76b46b5596
+--- /dev/null
++++ b/tests/arch/m68k/nmi/src/main.c
+@@ -0,0 +1,108 @@
++/*
++ * Copyright (c) 2026 The Zephyr Project Contributors
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#include <zephyr/kernel.h>
++#include <zephyr/ztest.h>
++#include <zephyr/dt-bindings/interrupt-controller/m68k.h>
++
++#include "m68k_test_frames.h"
++
++#define NMI_IRQ M68K_IRQ_AUTOVECTOR(7)
++
++static volatile int nmi_count;
++static volatile bool nmi_in_isr;
++static volatile const void *nmi_arg;
++static volatile unsigned int nmi_sr;
++static volatile bool give_sem;
++
++static K_SEM_DEFINE(wake_sem, 0, 1);
++static volatile int helper_runs;
++
++static void nmi_isr(const void *arg)
++{
++	nmi_count++;
++	nmi_arg = arg;
++	nmi_in_isr = k_is_in_isr();
++	nmi_sr = m68k_test_get_sr();
++	if (give_sem) {
++		k_sem_give(&wake_sem);
++	}
++}
++
++static int token;
++
++static void helper_entry(void *p1, void *p2, void *p3)
++{
++	ARG_UNUSED(p1);
++	ARG_UNUSED(p2);
++	ARG_UNUSED(p3);
++
++	for (;;) {
++		k_sem_take(&wake_sem, K_FOREVER);
++		helper_runs++;
++	}
++}
++
++/* Higher priority than the (preemptible) ztest thread. */
++K_THREAD_DEFINE(helper, 1024, helper_entry, NULL, NULL, NULL, K_PRIO_PREEMPT(1), 0, 0);
++
++static void *setup(void)
++{
++	IRQ_CONNECT(NMI_IRQ, 0, nmi_isr, &token, 0);
++	return NULL;
++}
++
++ZTEST(m68k_nmi, test_connected_isr)
++{
++	int before = nmi_count;
++	volatile int after_marker = 0;
++
++	give_sem = false;
++	m68k_test_raise_interrupt(NMI_IRQ);
++	after_marker = 1;
++
++	zassert_equal(nmi_count, before + 1, "NMI ISR not called");
++	zassert_equal_ptr((const void *)nmi_arg, &token);
++	zassert_true(nmi_in_isr);
++	zassert_equal(nmi_sr & 0x0700U, 0x0700U, "ISR not at IPL 7");
++	zassert_equal(after_marker, 1);
++	zassert_true(arch_irq_unlocked(m68k_test_get_sr() & 0x0700U),
++		     "interrupt mask not restored");
++}
++
++/* An ISR that readies a higher-priority thread still switches on exit. */
++ZTEST(m68k_nmi, test_switch_when_unlocked)
++{
++	int runs = helper_runs;
++
++	give_sem = true;
++	m68k_test_raise_interrupt(NMI_IRQ);
++	give_sem = false;
++
++	zassert_equal(helper_runs, runs + 1, "no switch on ISR exit");
++}
++
++/*
++ * The NMI can hit code holding irq_lock(); the arch must not switch threads
++ * then, even if the ISR readied a higher-priority thread.
++ */
++ZTEST(m68k_nmi, test_no_switch_when_locked)
++{
++	int runs = helper_runs;
++	unsigned int key;
++
++	key = irq_lock();
++	give_sem = true;
++	m68k_test_raise_interrupt(NMI_IRQ);
++	give_sem = false;
++	zassert_equal(helper_runs, runs, "switched away from IPL 7 code");
++	irq_unlock(key);
++
++	k_yield();
++	zassert_equal(helper_runs, runs + 1, "helper did not run after unlock");
++}
++
++ZTEST_SUITE(m68k_nmi, NULL, setup, NULL, NULL, NULL);
+diff --git a/tests/arch/m68k/nmi/testcase.yaml b/tests/arch/m68k/nmi/testcase.yaml
+new file mode 100644
+index 00000000000..e4b462733eb
+--- /dev/null
++++ b/tests/arch/m68k/nmi/testcase.yaml
+@@ -0,0 +1,11 @@
++common:
++  tags:
++    - kernel
++    - m68k
++  platform_allow:
++    - qemu_m68k/qemu_virt_m68k_m68000
++    - qemu_m68k/qemu_virt_m68k_m68010
++  integration_platforms:
++    - qemu_m68k/qemu_virt_m68k_m68000
++tests:
++  arch.m68k.nmi: {}
+-- 
+2.47.3
+

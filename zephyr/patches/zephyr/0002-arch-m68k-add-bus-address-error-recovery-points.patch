@@ -1,0 +1,711 @@
+From 020389749816f3ba755521fd8fa38b803cc4ecb5 Mon Sep 17 00:00:00 2001
+From: Benjamin Schilling <benjaminschilling33@gmail.com>
+Date: Mon, 28 Dec 2026 13:39:22 +0100
+Subject: [PATCH 2/6] arch: m68k: add bus/address error recovery points
+
+Some m68k hardware uses bus errors as a normal event. On the
+Macintosh, an NCR 5380 "blind" pseudo-DMA transfer ends with a bus
+error when the target stops handshaking and DTACK times out. The Mac
+ROM catches this error and resumes the transfer code.
+
+Add a setjmp-like per-thread recovery point (M68K_FAULT_RECOVERY,
+default y):
+
+  struct arch_m68k_fault_ctx fc;
+
+  if (arch_m68k_fault_catch(&fc) == 0) {
+          access();
+          arch_m68k_fault_uncatch(&fc);
+  } else {
+          /* fc.fault, fc.vector, fc.d0/d1/a0/a1 describe the fault */
+  }
+
+A group 0 exception cannot be restarted on the 68000. On a bus or
+address error, the synchronous handler checks the current thread's
+newest recovery point. If one is armed at the current ISR nesting
+level, the handler records the decoded fault and the scratch registers,
+discards the exception frame, restores SP and d2-d7/a2-a6 from the
+catch point and returns there with the vector number through an RTE
+with the faulting context's SR (trace bit cleared). Points nest. A
+point armed by a thread does not catch faults in ISRs or in other
+threads, so those faults stay fatal.
+
+The cost is one pointer per thread and a check on vectors 2 and 3.
+
+Signed-off-by: Benjamin Schilling <benjaminschilling33@gmail.com>
+---
+ arch/m68k/CMakeLists.txt                      |   1 +
+ arch/m68k/Kconfig                             |  12 +
+ arch/m68k/core/exception.c                    |   6 +
+ arch/m68k/core/fault.S                        |  53 +++++
+ arch/m68k/core/fault.c                        |  65 ++++++
+ arch/m68k/core/offsets/offsets.c              |   6 +
+ arch/m68k/core/thread.c                       |   3 +
+ arch/m68k/include/kernel_arch_func.h          |   4 +
+ include/zephyr/arch/m68k/arch.h               |   1 +
+ include/zephyr/arch/m68k/fault.h              | 114 ++++++++++
+ include/zephyr/arch/m68k/thread.h             |   6 +
+ tests/arch/m68k/fault_recovery/CMakeLists.txt |   8 +
+ tests/arch/m68k/fault_recovery/prj.conf       |   5 +
+ tests/arch/m68k/fault_recovery/src/main.c     | 215 ++++++++++++++++++
+ tests/arch/m68k/fault_recovery/testcase.yaml  |  13 ++
+ 15 files changed, 512 insertions(+)
+ create mode 100644 arch/m68k/core/fault.S
+ create mode 100644 arch/m68k/core/fault.c
+ create mode 100644 include/zephyr/arch/m68k/fault.h
+ create mode 100644 tests/arch/m68k/fault_recovery/CMakeLists.txt
+ create mode 100644 tests/arch/m68k/fault_recovery/prj.conf
+ create mode 100644 tests/arch/m68k/fault_recovery/src/main.c
+ create mode 100644 tests/arch/m68k/fault_recovery/testcase.yaml
+
+diff --git a/arch/m68k/CMakeLists.txt b/arch/m68k/CMakeLists.txt
+index 20a3658feb7..615995a80e6 100644
+--- a/arch/m68k/CMakeLists.txt
++++ b/arch/m68k/CMakeLists.txt
+@@ -14,6 +14,7 @@ zephyr_sources(core/reset.S)
+ zephyr_sources(core/swap.S)
+ zephyr_sources(core/vector_table.S)
+ zephyr_sources(core/exception.c)
++zephyr_sources_ifdef(CONFIG_M68K_FAULT_RECOVERY core/fault.c core/fault.S)
+ zephyr_sources(core/fatal.c)
+ zephyr_sources(core/idle.c)
+ zephyr_sources(core/irq.c)
+diff --git a/arch/m68k/Kconfig b/arch/m68k/Kconfig
+index 118ee927b2d..dc733b9710c 100644
+--- a/arch/m68k/Kconfig
++++ b/arch/m68k/Kconfig
+@@ -57,4 +57,16 @@ config M68K_EXCEPTION_FRAME_GROUP0
+ 	  The arch gives these two vectors a dedicated entry stub that
+ 	  decodes this frame.
+ 
++config M68K_FAULT_RECOVERY
++	bool "Bus/address error recovery points"
++	default y
++	help
++	  Lets code arm a per-thread recovery point with
++	  arch_m68k_fault_catch(). If a bus error or an address error happens
++	  while the point is armed, the exception frame is discarded and
++	  execution resumes at the recovery point instead of raising a fatal
++	  error. Drivers that use bus errors as a normal event need this, for
++	  example Macintosh NCR 5380 "blind" pseudo-DMA, where a DTACK timeout
++	  raises a bus error. It adds one pointer to every thread.
++
+ endmenu
+diff --git a/arch/m68k/core/exception.c b/arch/m68k/core/exception.c
+index 56882a480aa..a39ce5ae4b8 100644
+--- a/arch/m68k/core/exception.c
++++ b/arch/m68k/core/exception.c
+@@ -68,6 +68,12 @@ void z_m68k_exc_handle_sync(struct arch_esf *esf)
+ {
+ 	const unsigned int vector = esf->vector;
+ 
++#ifdef CONFIG_M68K_FAULT_RECOVERY
++	if (m68k_vector_is_bus_fault(vector)) {
++		z_m68k_fault_try_recover(esf);
++	}
++#endif
++
+ 	if (vector == M68K_VECTOR_RUNTIME_EXCEPT) {
+ 		z_m68k_fatal_error(esf->d0, esf);
+ 	} else {
+diff --git a/arch/m68k/core/fault.S b/arch/m68k/core/fault.S
+new file mode 100644
+index 00000000000..a77b4f2257c
+--- /dev/null
++++ b/arch/m68k/core/fault.S
+@@ -0,0 +1,53 @@
++/*
++ * Copyright (c) 2026 The Zephyr Project Contributors
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#include <offsets_short.h>
++#include <zephyr/linker/sections.h>
++#include <zephyr/toolchain.h>
++
++#define CTX_REGS __struct_arch_m68k_fault_ctx_regs_OFFSET
++#define CTX_PC   __struct_arch_m68k_fault_ctx_pc_OFFSET
++#define CTX_SP   __struct_arch_m68k_fault_ctx_sp_OFFSET
++
++GTEXT(arch_m68k_fault_catch)
++GTEXT(z_m68k_fault_arm)
++GTEXT(z_m68k_fault_resume)
++
++/* int arch_m68k_fault_catch(struct arch_m68k_fault_ctx *ctx) */
++SECTION_FUNC(TEXT, arch_m68k_fault_catch)
++	movea.l	4(%sp),%a0
++	movem.l	%d2-%d7/%a2-%a6,CTX_REGS(%a0)
++	move.l	(%sp),CTX_PC(%a0)
++	lea	4(%sp),%a1		/* SP after our RTS */
++	move.l	%a1,CTX_SP(%a0)
++
++	move.l	%a0,-(%sp)
++	jbsr	z_m68k_fault_arm
++	addq.l	#4,%sp
++
++	moveq	#0,%d0
++	rts
++
++/*
++ * FUNC_NORETURN void z_m68k_fault_resume(struct arch_m68k_fault_ctx *ctx,
++ *					  unsigned int retval, unsigned int sr)
++ *
++ * Discard everything below the catch point (exception frame, handler
++ * frames), then RTE to the catch return address with the faulting
++ * context's SR so the SR change and the jump happen atomically.
++ */
++SECTION_FUNC(TEXT, z_m68k_fault_resume)
++	movea.l	4(%sp),%a0
++	move.l	8(%sp),%d0
++	move.l	12(%sp),%d1
++	movea.l	CTX_SP(%a0),%sp
++#ifdef CONFIG_M68K_EXCEPTION_FRAME_HAS_FORMAT_WORD
++	clr.w	-(%sp)			/* format 0, vector offset 0 */
++#endif
++	move.l	CTX_PC(%a0),-(%sp)
++	move.w	%d1,-(%sp)
++	movem.l	CTX_REGS(%a0),%d2-%d7/%a2-%a6
++	rte
+diff --git a/arch/m68k/core/fault.c b/arch/m68k/core/fault.c
+new file mode 100644
+index 00000000000..2d8418bde04
+--- /dev/null
++++ b/arch/m68k/core/fault.c
+@@ -0,0 +1,65 @@
++/*
++ * Copyright (c) 2026 The Zephyr Project Contributors
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#include <zephyr/kernel.h>
++#include <zephyr/arch/m68k/fault.h>
++#include <zephyr/sys/__assert.h>
++#include <zephyr/kernel_structs.h>
++
++FUNC_NORETURN void z_m68k_fault_resume(struct arch_m68k_fault_ctx *ctx,
++				       unsigned int retval, unsigned int sr);
++
++/*
++ * Only ISRs that interrupt the owning thread touch its list, and they
++ * restore it before returning, so no lock is needed.
++ */
++void z_m68k_fault_arm(struct arch_m68k_fault_ctx *ctx)
++{
++	struct k_thread *thread = _current;
++
++	__ASSERT_NO_MSG(thread != NULL);
++
++	ctx->nested = _current_cpu->nested;
++	ctx->prev = thread->arch.fault_ctx;
++	thread->arch.fault_ctx = ctx;
++}
++
++void arch_m68k_fault_uncatch(struct arch_m68k_fault_ctx *ctx)
++{
++	struct k_thread *thread = _current;
++
++	__ASSERT(thread->arch.fault_ctx == ctx,
++		 "fault recovery point %p is not the newest armed one", ctx);
++
++	thread->arch.fault_ctx = ctx->prev;
++}
++
++/* Called for bus/address errors; returns only if no point catches it. */
++void z_m68k_fault_try_recover(const struct arch_esf *esf)
++{
++	struct k_thread *thread = _current;
++	struct arch_m68k_fault_ctx *ctx;
++
++	if (thread == NULL) {
++		return;
++	}
++
++	ctx = thread->arch.fault_ctx;
++	if ((ctx == NULL) || (ctx->nested != _current_cpu->nested)) {
++		return;
++	}
++
++	thread->arch.fault_ctx = ctx->prev;
++
++	(void)arch_m68k_bus_fault_get(esf, &ctx->fault);
++	ctx->vector = esf->vector;
++	ctx->d0 = esf->d0;
++	ctx->d1 = esf->d1;
++	ctx->a0 = esf->a0;
++	ctx->a1 = esf->a1;
++
++	z_m68k_fault_resume(ctx, esf->vector, esf->sr & ~M68K_SR_TRACE);
++}
+diff --git a/arch/m68k/core/offsets/offsets.c b/arch/m68k/core/offsets/offsets.c
+index f1291e1d7fd..819f6b26a6a 100644
+--- a/arch/m68k/core/offsets/offsets.c
++++ b/arch/m68k/core/offsets/offsets.c
+@@ -7,6 +7,7 @@
+ #include <gen_offset.h>
+ #include <kernel_offsets.h>
+ #include <zephyr/arch/m68k/exception.h>
++#include <zephyr/arch/m68k/fault.h>
+ 
+ BUILD_ASSERT(offsetof(struct arch_esf, d0) == 0U);
+ BUILD_ASSERT(offsetof(struct arch_esf, d1) == 4U);
+@@ -44,6 +45,11 @@ GEN_OFFSET_STRUCT(arch_esf, pc);
+ #if defined(CONFIG_M68K_EXCEPTION_FRAME_HAS_FORMAT_WORD)
+ GEN_OFFSET_STRUCT(arch_esf, format_vector);
+ #endif
++#ifdef CONFIG_M68K_FAULT_RECOVERY
++GEN_OFFSET_STRUCT(arch_m68k_fault_ctx, regs);
++GEN_OFFSET_STRUCT(arch_m68k_fault_ctx, pc);
++GEN_OFFSET_STRUCT(arch_m68k_fault_ctx, sp);
++#endif
+ GEN_ABSOLUTE_SYM(__struct_arch_esf_SIZEOF, sizeof(struct arch_esf));
+ 
+ GEN_ABS_SYM_END
+diff --git a/arch/m68k/core/thread.c b/arch/m68k/core/thread.c
+index dd714199725..ae40d93278a 100644
+--- a/arch/m68k/core/thread.c
++++ b/arch/m68k/core/thread.c
+@@ -103,6 +103,9 @@ void arch_new_thread(struct k_thread *thread, k_thread_stack_t *stack,
+ 
+ 	thread->callee_saved.sp = (uintptr_t)frame;
+ 	thread->switch_handle = thread;
++#ifdef CONFIG_M68K_FAULT_RECOVERY
++	thread->arch.fault_ctx = NULL;
++#endif
+ 
+ 	ARG_UNUSED(stack);
+ }
+diff --git a/arch/m68k/include/kernel_arch_func.h b/arch/m68k/include/kernel_arch_func.h
+index 7bbc3b1cf61..f4b5f255cc0 100644
+--- a/arch/m68k/include/kernel_arch_func.h
++++ b/arch/m68k/include/kernel_arch_func.h
+@@ -15,6 +15,10 @@ extern "C" {
+ 
+ void z_m68k_fatal_error(unsigned int reason, const struct arch_esf *esf);
+ 
++#ifdef CONFIG_M68K_FAULT_RECOVERY
++void z_m68k_fault_try_recover(const struct arch_esf *esf);
++#endif
++
+ static ALWAYS_INLINE void arch_kernel_init(void)
+ {
+ }
+diff --git a/include/zephyr/arch/m68k/arch.h b/include/zephyr/arch/m68k/arch.h
+index 76c5bc48cb5..30ea9bec11b 100644
+--- a/include/zephyr/arch/m68k/arch.h
++++ b/include/zephyr/arch/m68k/arch.h
+@@ -19,6 +19,7 @@
+ #include <zephyr/arch/common/sys_bitops.h>
+ #include <zephyr/arch/common/sys_io.h>
+ #include <zephyr/arch/m68k/exception.h>
++#include <zephyr/arch/m68k/fault.h>
+ #include <zephyr/arch/m68k/thread.h>
+ 
+ #ifndef _ASMLANGUAGE
+diff --git a/include/zephyr/arch/m68k/fault.h b/include/zephyr/arch/m68k/fault.h
+new file mode 100644
+index 00000000000..8c4b5741406
+--- /dev/null
++++ b/include/zephyr/arch/m68k/fault.h
+@@ -0,0 +1,114 @@
++/*
++ * Copyright (c) 2026 The Zephyr Project Contributors
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++/**
++ * @file
++ * @brief M68K bus/address error recovery points
++ *
++ * A driver that expects bus errors as part of normal operation (for example
++ * a Macintosh NCR 5380 "blind" pseudo-DMA transfer, which ends with a bus
++ * error when the target stops answering and DTACK times out) arms a recovery
++ * point around the access:
++ *
++ * @code{.c}
++ * struct arch_m68k_fault_ctx fc;
++ *
++ * if (arch_m68k_fault_catch(&fc) == 0) {
++ *         blind_transfer(buf, len);       // may raise a bus error
++ *         arch_m68k_fault_uncatch(&fc);
++ * } else {
++ *         // Bus/address error: fc.fault describes it, fc.a0 etc. hold the
++ *         // scratch registers at the fault (e.g. the buffer pointer of an
++ *         // assembly transfer loop).
++ * }
++ * @endcode
++ *
++ * This works like setjmp()/longjmp(). The 68000 cannot restart a group 0
++ * exception, so the arch discards the exception frame, restores the stack
++ * pointer and callee-saved registers saved by arch_m68k_fault_catch() and
++ * resumes there with a non-zero return value (the vector number). SR is
++ * taken from the faulting context (trace bit cleared), so the interrupt
++ * mask is the one at the fault.
++ *
++ * Rules:
++ * - Recovery points are per thread and nest (the newest one wins). One that
++ *   is armed in an ISR only catches faults in that ISR level; one armed by a
++ *   thread does not catch faults in ISRs that interrupt it.
++ * - Call arch_m68k_fault_uncatch() on the non-fault path before the function
++ *   that called arch_m68k_fault_catch() returns. After a recovered fault the
++ *   point is already disarmed.
++ * - Like with setjmp(), local variables modified between the catch and the
++ *   fault have indeterminate values after recovery unless they are volatile.
++ *   Callee-saved registers (d2-d7, a2-a6) get their values at the catch;
++ *   d0/d1/a0/a1 at the fault are saved in the context.
++ * - Only bus errors (vector 2) and address errors (vector 3) are caught.
++ */
++
++#ifndef ZEPHYR_INCLUDE_ARCH_M68K_FAULT_H_
++#define ZEPHYR_INCLUDE_ARCH_M68K_FAULT_H_
++
++#ifndef _ASMLANGUAGE
++
++#include <zephyr/types.h>
++#include <zephyr/toolchain.h>
++#include <zephyr/arch/m68k/exception.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++/** Recovery point armed by arch_m68k_fault_catch(). */
++struct arch_m68k_fault_ctx {
++	/** @cond INTERNAL_HIDDEN */
++	/* Layout of the first fields is used by fault.S. */
++	uint32_t regs[11];	/* d2-d7, a2-a6 */
++	uint32_t pc;		/* return address of arch_m68k_fault_catch() */
++	uint32_t sp;		/* stack pointer after that return */
++	struct arch_m68k_fault_ctx *prev;
++	uint32_t nested;
++	/** @endcond */
++
++	/** Decoded fault; valid after a recovered fault. */
++	struct arch_m68k_bus_fault fault;
++	/** Exception vector of the recovered fault (2 or 3). */
++	uint32_t vector;
++	/** Scratch register D0 at the fault. */
++	uint32_t d0;
++	/** Scratch register D1 at the fault. */
++	uint32_t d1;
++	/** Scratch register A0 at the fault. */
++	uint32_t a0;
++	/** Scratch register A1 at the fault. */
++	uint32_t a1;
++};
++
++/**
++ * @brief Arm a bus/address error recovery point.
++ *
++ * @param ctx Recovery context; must stay valid until it is disarmed, i.e.
++ *            usually a local of the calling function.
++ *
++ * @retval 0 The point is armed (direct return).
++ * @retval vector A bus error (2) or address error (3) occurred while the
++ *         point was armed; @p ctx holds the fault data and is disarmed.
++ */
++__attribute__((returns_twice)) int arch_m68k_fault_catch(struct arch_m68k_fault_ctx *ctx);
++
++/**
++ * @brief Disarm a recovery point on the non-fault path.
++ *
++ * @param ctx Context passed to arch_m68k_fault_catch(). It must be the
++ *            newest armed point of the current thread and ISR level.
++ */
++void arch_m68k_fault_uncatch(struct arch_m68k_fault_ctx *ctx);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif /* _ASMLANGUAGE */
++
++#endif /* ZEPHYR_INCLUDE_ARCH_M68K_FAULT_H_ */
+diff --git a/include/zephyr/arch/m68k/thread.h b/include/zephyr/arch/m68k/thread.h
+index f6d5efaaeef..9a4b9988a2d 100644
+--- a/include/zephyr/arch/m68k/thread.h
++++ b/include/zephyr/arch/m68k/thread.h
+@@ -23,7 +23,13 @@ struct _callee_saved {
+ 
+ typedef struct _callee_saved _callee_saved_t;
+ 
++struct arch_m68k_fault_ctx;
++
+ struct _thread_arch {
++#ifdef CONFIG_M68K_FAULT_RECOVERY
++	/* Newest armed bus/address error recovery point, or NULL. */
++	struct arch_m68k_fault_ctx *fault_ctx;
++#endif
+ };
+ 
+ typedef struct _thread_arch _thread_arch_t;
+diff --git a/tests/arch/m68k/fault_recovery/CMakeLists.txt b/tests/arch/m68k/fault_recovery/CMakeLists.txt
+new file mode 100644
+index 00000000000..3b60d5703db
+--- /dev/null
++++ b/tests/arch/m68k/fault_recovery/CMakeLists.txt
+@@ -0,0 +1,8 @@
++# SPDX-License-Identifier: Apache-2.0
++
++cmake_minimum_required(VERSION 3.20.0)
++find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
++project(m68k_fault_recovery)
++
++target_sources(app PRIVATE src/main.c ../common/m68k_test_frames.S)
++target_include_directories(app PRIVATE ../common)
+diff --git a/tests/arch/m68k/fault_recovery/prj.conf b/tests/arch/m68k/fault_recovery/prj.conf
+new file mode 100644
+index 00000000000..6c572d8c23d
+--- /dev/null
++++ b/tests/arch/m68k/fault_recovery/prj.conf
+@@ -0,0 +1,5 @@
++CONFIG_ZTEST=y
++CONFIG_M68K_FAULT_RECOVERY=y
++CONFIG_IRQ_OFFLOAD=y
++CONFIG_ZTEST_FATAL_HOOK=y
++CONFIG_ASSERT=y
+diff --git a/tests/arch/m68k/fault_recovery/src/main.c b/tests/arch/m68k/fault_recovery/src/main.c
+new file mode 100644
+index 00000000000..a00b146ceea
+--- /dev/null
++++ b/tests/arch/m68k/fault_recovery/src/main.c
+@@ -0,0 +1,215 @@
++/*
++ * Copyright (c) 2026 The Zephyr Project Contributors
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#include <zephyr/kernel.h>
++#include <zephyr/irq_offload.h>
++#include <zephyr/ztest.h>
++#include <zephyr/ztest_error_hook.h>
++
++#include "m68k_test_frames.h"
++
++#define BUS_ERROR     2
++#define ADDRESS_ERROR 3
++
++#define FAULT_ADDR    0x00fff124U
++#define FAULT_PC      0x0001234aU
++#define FAULT_IR      0x2080U
++
++#if defined(CONFIG_CPU_M68000)
++/* R/W=0 (write), I/N=1 (data), FC=5 */
++#define STATUS_WRITE_DATA 0x000dU
++/* R/W=1 (read), I/N=0 (instruction), FC=6 */
++#define STATUS_READ_INSN  0x0016U
++#else
++/* 68010 SSW: FC=5, write */
++#define STATUS_WRITE_DATA 0x0005U
++/* 68010 SSW: IF, RW=read, FC=6 */
++#define STATUS_READ_INSN  0x2106U
++#endif
++
++static inline struct arch_m68k_fault_ctx *armed(void)
++{
++	return k_current_get()->arch.fault_ctx;
++}
++
++static void raise(unsigned int vector, uint32_t addr, unsigned int status)
++{
++	m68k_test_raise_bus_fault(vector, addr, status, FAULT_IR,
++				  m68k_test_get_sr(), FAULT_PC);
++}
++
++ZTEST(m68k_fault_recovery, test_no_fault)
++{
++	struct arch_m68k_fault_ctx fc;
++
++	zassert_is_null(armed());
++	if (arch_m68k_fault_catch(&fc) == 0) {
++		zassert_equal_ptr(armed(), &fc);
++		arch_m68k_fault_uncatch(&fc);
++	} else {
++		ztest_test_fail();
++	}
++	zassert_is_null(armed());
++}
++
++ZTEST(m68k_fault_recovery, test_bus_error)
++{
++	struct arch_m68k_fault_ctx fc;
++	volatile int passes = 0;
++	unsigned int sr_before = m68k_test_get_sr();
++	int ret;
++
++	ret = arch_m68k_fault_catch(&fc);
++	passes++;
++	if (ret == 0) {
++		raise(BUS_ERROR, FAULT_ADDR, STATUS_WRITE_DATA);
++		ztest_test_fail();
++	}
++
++	zassert_equal(ret, BUS_ERROR);
++	zassert_equal(passes, 2);
++	zassert_is_null(armed(), "point must be disarmed after a fault");
++	zassert_equal(fc.vector, BUS_ERROR);
++	zassert_equal(fc.fault.address, FAULT_ADDR);
++	zassert_equal(fc.fault.pc, FAULT_PC);
++	zassert_equal(fc.fault.ir, FAULT_IR);
++	zassert_equal(fc.fault.status, STATUS_WRITE_DATA);
++	zassert_equal(fc.fault.fc, 5);
++	zassert_false(fc.fault.read);
++	zassert_false(fc.fault.insn_fetch);
++	zassert_equal(fc.d0, M68K_TEST_D0);
++	zassert_equal(fc.d1, M68K_TEST_D1);
++	zassert_equal(fc.a0, M68K_TEST_A0);
++	zassert_equal(fc.a1, M68K_TEST_A1);
++	/* System byte (S, IPL) of the faulting context; CCR may differ. */
++	zassert_equal(m68k_test_get_sr() & 0xff00U, sr_before & 0xff00U,
++		      "SR not restored");
++}
++
++ZTEST(m68k_fault_recovery, test_address_error)
++{
++	struct arch_m68k_fault_ctx fc;
++	int ret;
++
++	ret = arch_m68k_fault_catch(&fc);
++	if (ret == 0) {
++		raise(ADDRESS_ERROR, 0x00001001U, STATUS_READ_INSN);
++		ztest_test_fail();
++	}
++
++	zassert_equal(ret, ADDRESS_ERROR);
++	zassert_equal(fc.fault.address, 0x00001001U);
++	zassert_equal(fc.fault.fc, 6);
++	zassert_true(fc.fault.read);
++	zassert_true(fc.fault.insn_fetch);
++}
++
++ZTEST(m68k_fault_recovery, test_registers_and_stack)
++{
++	uint32_t r = m68k_test_catch_preserves_regs();
++
++	zassert_equal(r >> 16, BUS_ERROR);
++	zassert_equal(r & 0xffffU, 0, "callee-saved/SP mismatch mask 0x%x",
++		      r & 0xffffU);
++	zassert_is_null(armed());
++}
++
++ZTEST(m68k_fault_recovery, test_nested)
++{
++	struct arch_m68k_fault_ctx outer, inner;
++	volatile int stage = 0;
++	int ret;
++
++	ret = arch_m68k_fault_catch(&outer);
++	if (ret == 0) {
++		ret = arch_m68k_fault_catch(&inner);
++		if (ret == 0) {
++			stage = 1;
++			raise(BUS_ERROR, 0x100, STATUS_WRITE_DATA);
++			ztest_test_fail();
++		}
++		zassert_equal(ret, BUS_ERROR);
++		zassert_equal(stage, 1);
++		zassert_equal_ptr(armed(), &outer, "outer point must stay armed");
++		stage = 2;
++		raise(ADDRESS_ERROR, 0x200, STATUS_WRITE_DATA);
++		ztest_test_fail();
++	}
++	zassert_equal(ret, ADDRESS_ERROR);
++	zassert_equal(stage, 2);
++	zassert_equal(outer.fault.address, 0x200);
++	zassert_equal(inner.fault.address, 0x100);
++	zassert_is_null(armed());
++}
++
++static volatile int isr_result;
++
++static void offload_catch(const void *arg)
++{
++	struct arch_m68k_fault_ctx fc;
++	struct arch_m68k_fault_ctx *thread_ctx = (void *)arg;
++	int ret;
++
++	ret = arch_m68k_fault_catch(&fc);
++	if (ret == 0) {
++		raise(BUS_ERROR, 0x300, STATUS_WRITE_DATA);
++		isr_result = -1;
++		return;
++	}
++	/* The thread's own point is untouched. */
++	isr_result = (armed() == thread_ctx) && (k_is_in_isr()) ? ret : -2;
++}
++
++ZTEST(m68k_fault_recovery, test_isr)
++{
++	struct arch_m68k_fault_ctx fc;
++
++	if (arch_m68k_fault_catch(&fc) == 0) {
++		isr_result = 0;
++		irq_offload(offload_catch, &fc);
++		zassert_equal(isr_result, BUS_ERROR, "ISR result %d", isr_result);
++		zassert_equal_ptr(armed(), &fc);
++		arch_m68k_fault_uncatch(&fc);
++	} else {
++		ztest_test_fail();
++	}
++}
++
++/*
++ * A point armed by one thread must not catch a fault in another thread:
++ * the other thread takes the normal fatal path.
++ */
++static K_THREAD_STACK_DEFINE(child_stack, 1024);
++static struct k_thread child;
++
++static void child_entry(void *p1, void *p2, void *p3)
++{
++	ARG_UNUSED(p1);
++	ARG_UNUSED(p2);
++	ARG_UNUSED(p3);
++
++	ztest_set_fault_valid(true);
++	raise(BUS_ERROR, 0x400, STATUS_WRITE_DATA);
++	ztest_test_fail();
++}
++
++ZTEST(m68k_fault_recovery, test_other_thread_is_fatal)
++{
++	struct arch_m68k_fault_ctx fc;
++
++	if (arch_m68k_fault_catch(&fc) == 0) {
++		k_thread_create(&child, child_stack, K_THREAD_STACK_SIZEOF(child_stack),
++				child_entry, NULL, NULL, NULL, K_PRIO_PREEMPT(0), 0,
++				K_NO_WAIT);
++		zassert_ok(k_thread_join(&child, K_SECONDS(1)));
++		zassert_equal_ptr(armed(), &fc);
++		arch_m68k_fault_uncatch(&fc);
++	} else {
++		ztest_test_fail();
++	}
++}
++
++ZTEST_SUITE(m68k_fault_recovery, NULL, NULL, NULL, NULL, NULL);
+diff --git a/tests/arch/m68k/fault_recovery/testcase.yaml b/tests/arch/m68k/fault_recovery/testcase.yaml
+new file mode 100644
+index 00000000000..ead65d9e287
+--- /dev/null
++++ b/tests/arch/m68k/fault_recovery/testcase.yaml
+@@ -0,0 +1,13 @@
++common:
++  # test_other_thread_is_fatal provokes an expected fatal error.
++  ignore_faults: true
++  tags:
++    - kernel
++    - m68k
++  platform_allow:
++    - qemu_m68k/qemu_virt_m68k_m68000
++    - qemu_m68k/qemu_virt_m68k_m68010
++  integration_platforms:
++    - qemu_m68k/qemu_virt_m68k_m68000
++tests:
++  arch.m68k.fault_recovery: {}
+-- 
+2.47.3
+

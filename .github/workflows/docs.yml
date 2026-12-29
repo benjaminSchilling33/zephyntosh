@@ -1,0 +1,74 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Build the documentation site (zensical.toml, docs/) and publish it to
+# GitHub Pages: https://benjaminschilling33.github.io/zephyntosh/
+#
+# Repository setting: Settings -> Pages -> Source: "GitHub Actions". With
+# the other source, "Deploy from a branch", GitHub also renders the README
+# with Jekyll on every push and deploys that; the deployment that comes last
+# stays online. The job `build` therefore waits for such a branch build
+# before `deploy` runs, so the Zensical site is online with either setting.
+# The workflow follows https://zensical.org/docs/publish-your-site/; Zensical
+# is pinned in docs/requirements.txt.
+name: Documentation
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: 3.x
+      - run: pip install -r docs/requirements.txt
+      - run: python3 -I tools/check_docs.py
+      - run: zensical build --clean
+      - name: Check that the site has its search and its navigation
+        run: |
+          grep -q 'name="generator" content="zensical' site/index.html
+          grep -q 'md-search' site/index.html
+          grep -q 'md-nav' site/index.html
+          test -s site/search.json
+          test -s site/first-boot/index.html
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+      - name: Wait for a branch build of GitHub Pages for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # At most 5 minutes; a branch build takes about one.
+          for _ in $(seq 60); do
+            n="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$GITHUB_SHA&per_page=100" \
+              --jq '[.workflow_runs[] | select(.path | startswith("dynamic/pages/")) | select(.status != "completed")] | length')"
+            if [ "$n" = "0" ]; then
+              exit 0
+            fi
+            echo "GitHub's own Pages build of this commit is still running ($n)"
+            sleep 5
+          done
+          echo "::warning::the branch build of GitHub Pages did not finish; it may replace this site. Set Settings -> Pages -> Source to 'GitHub Actions'."
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v5
+        id: deployment

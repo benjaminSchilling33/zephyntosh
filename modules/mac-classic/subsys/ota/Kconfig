@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: Apache-2.0
+
+config ZBOOT_OTA
+	bool "MCUmgr OTA updates on the ZBoot boot disk"
+	depends on FLASH_SCSI_DISK && MCUBOOT_IMG_MANAGER && MAC68K_BOOTINFO
+	depends on $(dt_nodelabel_enabled,slot1_partition)
+	select REBOOT
+	select HAS_FLASH_LOAD_OFFSET
+	select MCUMGR_MGMT_NOTIFICATION_HOOKS if MCUMGR_GRP_IMG
+	select MCUMGR_GRP_IMG_STATUS_HOOKS if MCUMGR_GRP_IMG
+	default y
+	help
+	  Plays the bootloader's part for MCUmgr image management at boot:
+	  checks an image marked in slot1 (SHA-256), switches ZBoot to it via
+	  the boot control block (block 127) and reboots; trial boots revert
+	  unless confirmed. See include/mac/zboot_ota.h and docs/ota.md.
+
+if ZBOOT_OTA
+
+# img_mgmt finds the running slot from FLASH_BASE_ADDRESS + FLASH_LOAD_OFFSET
+# (both 0: the image runs from RAM, so slot0 is always the running one).
+# arch/Kconfig defines FLASH_BASE_ADDRESS only for other architectures.
+config FLASH_BASE_ADDRESS
+	hex
+	default 0
+
+module = ZBOOT_OTA
+module-str = zboot_ota
+source "subsys/logging/Kconfig.template.log_config"
+
+config ZBOOT_OTA_INIT_PRIORITY
+	int "Init priority (APPLICATION level)"
+	default 0
+
+config ZBOOT_OTA_SHELL
+	bool "ota shell command"
+	depends on SHELL
+	default y
+
+config ZBOOT_OTA_OVERLAY
+	bool "OTA progress box in the top-right screen corner"
+	depends on MAC_TEXT_CONSOLE && MCUMGR_GRP_IMG
+	select MCUMGR_GRP_IMG_UPLOAD_CHECK_HOOK
+	default y
+	help
+	  Shows "OTA 43%" with a progress bar while an MCUmgr image upload
+	  runs, then "OTA DONE" / "OTA STOP" for 30 s. Repainted every 500 ms
+	  straight into the frame buffer, so it stays visible over the shell,
+	  opencode and full-screen games.
+
+endif

@@ -1,0 +1,18 @@
+# Boot nugget-linux from SCSI, bring up the DaynaPORT (eth0) on Snow's NAT and reach the
+# host's TCP port 2323 through the NAT gateway (10.0.0.1 -> host 127.0.0.1).
+# Run: HD_COPY=1 CONTROL= SPEED=fast ./run-snow.sh disks/nugget-v0.6/nugget-68k-hd.hda \
+#        --script tests/nugget-net.snow --exit-after-script
+wait 75
+screenshot screenshots/nugget-shell.png
+type eth-up 10.0.0.2 10.0.0.1 10.0.0.1 255.0.0.0\n
+wait 5
+type ifconfig eth0\n
+wait 4
+screenshot screenshots/nugget-eth-up.png
+type clear; ping -c 3 10.0.0.1\n
+wait 8
+screenshot screenshots/nugget-ping.png
+type clear; (sleep 10) | nc 10.0.0.1 2323 | head -n 6\n
+wait 15
+screenshot screenshots/nugget-nc-2323.png
+quit

@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Apple SWIM (Sander-Wozniak Integrated Machine) floppy disk controller of
+  the Macintosh SE FDHD and Classic, with its internal drive(s). The SWIM
+  is an IWM (Integrated Woz Machine: 400K/800K GCR disks) and an ISM
+  (Integrated Sander Machine: 720K/1440K MFM disks) in one chip; a plain
+  IWM (Mac SE without FDHD) works for GCR disks.
+
+  The 16 IWM state addresses (and ISM registers) are reg-base + n * 0x200
+  on the low data byte (odd addresses). Drive register selection also
+  uses VIA port A bit 5 (SEL / HeadSel); VIA port A bit 4 (DriveSel)
+  chooses between the two internal drives of an SE.
+
+    swim: floppy@dfe1ff {
+        compatible = "apple,mac-swim";
+        reg = <0xdfe1ff 0x2000>;
+    };
+
+  Driver: drivers/disk/disk_swim.c (disk "FLOPPY", <mac/swim.h>).
+
+compatible: "apple,mac-swim"
+
+include: base.yaml
+
+properties:
+  reg:
+    required: true
+
+  disk-name:
+    type: string
+    default: "FLOPPY"
+    description: |
+      Name of the disk_access disk (FAT mount point "/FLOPPY:").
+
+  motor-off-ms:
+    type: int
+    default: 3000
+    description: Turn the drive motor off after this long without I/O.
+
+  poll-ms:
+    type: int
+    default: 1000
+    description: |
+      How often the driver looks for a disk being inserted or ejected
+      while the drive is idle (0 = never).

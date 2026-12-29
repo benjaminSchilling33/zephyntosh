@@ -1,0 +1,32 @@
+# West manifest for Zephyr on the Macintosh Classic / SE.
+#
+#   west init -m https://github.com/benjaminSchilling33/zephyntosh --mr main zephyr-on-mac-ws
+#   cd zephyr-on-mac-ws
+#   west update
+#   west patch apply        # m68k arch fixes from zephyr/patches.yml
+#
+# Zephyr is the unmerged m68k RFC tree (dmvo/zephyr, tag m68k-rfc-tested-v5),
+# pinned by SHA. Only the modules the Mac builds need are imported.
+manifest:
+  version: "1.2"
+
+  remotes:
+    - name: dmvo
+      url-base: https://github.com/dmvo
+
+  projects:
+    - name: zephyr
+      remote: dmvo
+      # tag m68k-rfc-tested-v5
+      revision: 6bb8496925523a306d422e2dfd4e25cba20e6a52
+      import:
+        name-allowlist:
+          - picolibc
+          # MCUmgr (SMP CBOR) and bootutil for image management (docs/ota.md)
+          - zcbor
+          - mcuboot
+          # FAT on floppy disks (docs/floppy.md)
+          - fatfs
+
+  self:
+    path: zephyr-on-mac

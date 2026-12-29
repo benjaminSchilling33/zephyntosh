@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: Apache-2.0
+
+config FLASH_SCSI_DISK
+	bool "Flash API on the SCSI boot disk"
+	default y
+	depends on DT_HAS_ZOM_SCSI_DISK_FLASH_ENABLED
+	depends on FLASH && SCSI
+	select FLASH_HAS_DRIVER_ENABLED
+	select FLASH_HAS_EXPLICIT_ERASE
+	select FLASH_HAS_PAGE_LAYOUT
+	help
+	  Presents the ZBoot boot disk (BlueSCSI image) as a flash device for
+	  flash_map / MCUmgr image management: flash offset = disk byte
+	  offset, erase = fill with 0xff. Slots can be swapped at run time
+	  (include/mac/scsi_disk_flash.h).
+
+config FLASH_SCSI_DISK_INIT_PRIORITY
+	int "SCSI disk flash init priority"
+	depends on FLASH_SCSI_DISK
+	default 56
+	help
+	  After the SCSI host (SCSI_INIT_PRIORITY).

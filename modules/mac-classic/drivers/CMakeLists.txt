@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+
+add_subdirectory(interrupt_controller)
+add_subdirectory(timer)
+add_subdirectory(console)
+add_subdirectory(serial)
+add_subdirectory(entropy)
+add_subdirectory_ifdef(CONFIG_SCSI scsi)
+add_subdirectory_ifdef(CONFIG_ETH_DAYNAPORT ethernet)
+add_subdirectory_ifdef(CONFIG_FLASH_SCSI_DISK flash)
+add_subdirectory_ifdef(CONFIG_ADB adb)
+add_subdirectory_ifdef(CONFIG_SWIM_FLOPPY disk)
+if(CONFIG_INPUT_ADB_KBD OR CONFIG_INPUT_ADB_MOUSE OR CONFIG_INPUT_ADB_KEYMAP)
+  add_subdirectory(input)
+endif()

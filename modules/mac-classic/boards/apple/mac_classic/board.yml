@@ -1,0 +1,6 @@
+board:
+  name: mac_classic
+  full_name: Apple Macintosh Classic
+  vendor: apple
+  socs:
+    - name: mac68k_se

@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+# Macintosh floppy formats and HFS (portable, unit-tested)
+
+config MAC_FLOPPY_CODEC
+	bool "Macintosh floppy formats: geometry, GCR 6&2, MFM CRC"
+	help
+	  Block <-> track/side/sector mapping for 400K/800K GCR and
+	  720K/1440K MFM disks, GCR address/data field coding with the Apple
+	  checksum, and the MFM CRC (<mac/floppy.h>). No OS dependencies.
+
+config MAC_HFS
+	bool "Minimal read-only HFS reader"
+	help
+	  Volume info, folder listing and data fork reads of HFS (Mac OS
+	  Standard) volumes through a block read callback (<mac/hfs.h>). No
+	  OS dependencies.

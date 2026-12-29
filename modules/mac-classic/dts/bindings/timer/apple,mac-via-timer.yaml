@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Zephyr system timer on VIA Timer 1 (free-running, continuous interrupts).
+  Must be a child of an apple,mac-via node; the interrupt cell is 6 (T1).
+
+compatible: "apple,mac-via-timer"
+
+include: base.yaml
+
+properties:
+  interrupts:
+    required: true

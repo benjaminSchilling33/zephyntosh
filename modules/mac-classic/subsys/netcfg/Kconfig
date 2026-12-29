@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: Apache-2.0
+
+config MAC_NET_STATIC_IPV4
+	bool "Static IPv4 address at boot (no DHCP)"
+	depends on NET_IPV4 && NET_NATIVE_IPV4
+	depends on !NET_CONFIG_AUTO_INIT
+	help
+	  Assigns MAC_NET_STATIC_IPV4_ADDR / _NETMASK / _GW to the default
+	  network interface at boot as a manual address. The DHCPv4 client is
+	  not started; with NET_DHCPV4 enabled it can still be started from the
+	  shell ("net dhcpv4 client start 1"). Requires NET_CONFIG_SETTINGS (or
+	  at least NET_CONFIG_AUTO_INIT) to be disabled, because the network
+	  configuration library starts DHCPv4 whenever it is enabled.
+
+if MAC_NET_STATIC_IPV4
+
+config MAC_NET_STATIC_IPV4_ADDR
+	string "IPv4 address"
+	default "192.168.1.42"
+
+config MAC_NET_STATIC_IPV4_NETMASK
+	string "IPv4 netmask"
+	default "255.255.255.0"
+
+config MAC_NET_STATIC_IPV4_GW
+	string "IPv4 gateway (empty: none)"
+	default ""
+
+endif
+
+config MAC_NET_DNS_SHELL
+	bool "Shell command netcfg dns [a.b.c.d] (show/set the DNS server)"
+	default y
+	depends on DNS_RESOLVER && SHELL
+	help
+	  The boot default is CONFIG_DNS_SERVER1 (with
+	  CONFIG_DNS_SERVER_IP_ADDRESSES).

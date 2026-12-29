@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  One channel of the compact Macintosh SCC. reg 0 = channel A (modem port),
+  reg 1 = channel B (printer port).
+
+compatible: "apple,mac-scc-channel"
+
+include: uart-controller.yaml
+
+on-bus: mac-scc
+
+properties:
+  reg:
+    required: true

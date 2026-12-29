@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+
+config ENTROPY_MAC_JITTER
+	bool "Compact Mac timing-jitter entropy pool (not cryptographic)"
+	default y
+	depends on DT_HAS_APPLE_MAC_JITTER_ENTROPY_ENABLED
+	depends on ENTROPY_GENERATOR
+	select ENTROPY_HAS_DRIVER
+	help
+	  Entropy driver for boards without a hardware RNG. Event timings
+	  (VIA T2 cycle count at ADB, keyboard, SCSI and Ethernet events),
+	  the RTC time and the MAC address are hashed into a 128-bit pool;
+	  output comes from a xoshiro128++ generator that is re-keyed from the
+	  pool on every request. This is NOT a cryptographic RNG: it makes TCP
+	  sequence numbers, ports and DHCP xids differ between boots and
+	  machines, nothing more.

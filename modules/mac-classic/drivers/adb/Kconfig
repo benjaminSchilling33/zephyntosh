@@ -1,0 +1,81 @@
+# SPDX-License-Identifier: Apache-2.0
+
+menuconfig ADB
+	bool "Apple Desktop Bus (ADB) host drivers"
+	help
+	  Apple Desktop Bus host controller drivers and the generic ADB bus
+	  API (include/zephyr/drivers/adb.h).
+
+if ADB
+
+module = ADB
+module-str = adb
+source "subsys/logging/Kconfig.template.log_config"
+
+config ADB_INIT_PRIORITY
+	int "ADB host controller init priority"
+	default 60
+	help
+	  Must be after the VIA driver and before the ADB device drivers
+	  (keyboard, mouse; they use CONFIG_INPUT_INIT_PRIORITY).
+
+config ADB_MAC_VIA
+	bool "Mac SE/Classic ADB host (VIA shift register + ADB transceiver)"
+	default y
+	depends on DT_HAS_APPLE_MAC_ADB_ENABLED
+	help
+	  ADB host for the Macintosh SE / Classic (and Mac II family) style
+	  ADB: a 342S0440 ADB transceiver microcontroller that talks to the
+	  68000 through the VIA shift register (CB1/CB2), the ST0/ST1 state
+	  outputs on VIA port B and the transceiver /INT input on port B.
+	  The VIA is accessed through the board's <mac/via.h>
+	  (mac_via_read/write/update) and the SR interrupt through the VIA
+	  second-level interrupt controller (IRQ_CONNECT on the node's
+	  interrupt). Timers T1/T2 are not touched.
+
+if ADB_MAC_VIA
+
+config ADB_MAC_VIA_STEP_TIMEOUT_MS
+	int "Timeout for one transceiver step (ms)"
+	default 40
+	help
+	  Maximum time between two shift-register interrupts inside one
+	  transaction. A Talk of 8 bytes is on the bus for about 8 ms, so
+	  anything well above that is fine. On expiry the transaction is
+	  aborted with -ETIMEDOUT and the transceiver is put back to idle.
+
+config ADB_MAC_VIA_SETTLE_MS
+	int "Bus settle time after Listen/Flush (ms)"
+	default 4
+	help
+	  The transceiver runs a Listen or Flush on the bus after the CPU
+	  goes back to the idle state and does not look at the state lines
+	  while it does. The host waits this long before the next command.
+	  SendReset uses at least 3 ms + this value.
+
+config ADB_MAC_VIA_ENUMERATE
+	bool "Reset and enumerate the bus at boot"
+	default y
+	help
+	  Send SendReset and Talk Register 3 to all addresses 1..15 at boot
+	  (from the system work queue), then start polling.
+
+endif # ADB_MAC_VIA
+
+config ADB_VIA_EMUL
+	bool "Emulated VIA + ADB transceiver + ADB keyboard/mouse (for tests)"
+	default y
+	depends on DT_HAS_ZEPHYR_ADB_VIA_EMUL_ENABLED
+	help
+	  Software model of the parts of the 6522 VIA used for ADB (SR, ACR,
+	  IFR, IER, port B), of the ADB transceiver protocol (states 0..3,
+	  /INT flags, autopoll, SRQ, timeouts, keepalive) and of an ADB
+	  keyboard (address 2) and mouse (address 3). Used by the unit tests.
+	  Puts a fake <mac/via.h> backed by this model on the include path.
+
+config ADB_VIA_EMUL_TICK_US
+	int "Emulated transceiver tick (us)"
+	default 100
+	depends on ADB_VIA_EMUL
+
+endif # ADB

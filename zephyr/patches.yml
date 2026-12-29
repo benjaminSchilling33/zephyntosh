@@ -1,0 +1,64 @@
+# m68k arch fixes for real 68000 hardware, applied by 'west patch apply'
+# onto zephyr (dmvo/zephyr m68k-rfc-tested-v5). Details and test evidence:
+# docs/patches.md. 'west patch clean' resets the zephyr tree.
+patches:
+  - path: zephyr/0001-arch-m68k-decode-68000-group-0-and-68010-format-8-fa.patch
+    sha256sum: b1ea2d98023552edc2df297acc29b0495ec21426a6b9ab2566b1834c84953a9b
+    module: zephyr
+    author: Benjamin Schilling
+    email: benjaminschilling33@gmail.com
+    date: 2026-12-28
+    upstreamable: true
+    apply-command: git am --keep-cr
+    comments: |
+      arch: m68k: decode 68000 group 0 and 68010 format $8 fault frames
+  - path: zephyr/0002-arch-m68k-add-bus-address-error-recovery-points.patch
+    sha256sum: 9e0feb64b8149eaf28f037b64bb11d3c3751e1d5edabf6601b50f39c6b91b9ff
+    module: zephyr
+    author: Benjamin Schilling
+    email: benjaminschilling33@gmail.com
+    date: 2026-12-28
+    upstreamable: true
+    apply-command: git am --keep-cr
+    comments: |
+      arch: m68k: add bus/address error recovery points
+  - path: zephyr/0003-arch-m68k-make-the-level-7-autovector-NMI-routable.patch
+    sha256sum: 9a43382210d9b6d044f2af4f2dc79aa29ed05bd70c1061658f81134aadf06442
+    module: zephyr
+    author: Benjamin Schilling
+    email: benjaminschilling33@gmail.com
+    date: 2026-12-28
+    upstreamable: true
+    apply-command: git am --keep-cr
+    comments: |
+      arch: m68k: make the level 7 autovector (NMI) routable
+  - path: zephyr/0004-arch-m68k-keep-the-boot-stack-and-TLS-blocks-long-wo.patch
+    sha256sum: 6f3f32487985cb8b3ac0cab424640d805a2b5c91ececfac74e4e7e008da62846
+    module: zephyr
+    author: Benjamin Schilling
+    email: benjaminschilling33@gmail.com
+    date: 2026-12-28
+    upstreamable: true
+    apply-command: git am --keep-cr
+    comments: |
+      arch: m68k: keep the boot stack and TLS blocks long-word aligned
+  - path: zephyr/0005-arch-m68k-build-68000-and-68010-code-with-mstrict-al.patch
+    sha256sum: 0fd549fdc0042ec49de0bd720ab610a47c868e18d6500bb13d2a30b9fb30853c
+    module: zephyr
+    author: Benjamin Schilling
+    email: benjaminschilling33@gmail.com
+    date: 2026-12-28
+    upstreamable: true
+    apply-command: git am --keep-cr
+    comments: |
+      arch: m68k: build 68000 and 68010 code with -mstrict-align
+  - path: zephyr/0006-arch-m68k-add-optional-interrupt-nesting-by-priority.patch
+    sha256sum: c4dd3efaca5360a7a19463d26197b9fad24e256d557ff8182b2c1a99927b246c
+    module: zephyr
+    author: Benjamin Schilling
+    email: benjaminschilling33@gmail.com
+    date: 2026-12-28
+    upstreamable: true
+    apply-command: git am --keep-cr
+    comments: |
+      arch: m68k: add optional interrupt nesting by priority level

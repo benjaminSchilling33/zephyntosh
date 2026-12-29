@@ -1,0 +1,27 @@
+# build outputs
+build/
+build-*/
+twister-out*/
+**/target/
+__pycache__/
+*.pyc
+.venv/
+# disk images, ROMs, emulator state, logs
+*.hda
+*.hdv
+*.img
+*.dsk
+*.rom
+emu/roms/
+emu/disks/
+emu/bin/
+emu/logs/
+emu/screenshots/
+emu/src/
+emu/opt/
+*.log
+*.pcap
+# demo video (tools/demo_video.sh)
+dist/
+# documentation site (zensical build)
+site/

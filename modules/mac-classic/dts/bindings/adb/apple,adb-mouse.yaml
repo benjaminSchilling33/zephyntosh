@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
+description: Apple ADB mouse (handler 1/2), relative motion + button
+compatible: "apple,adb-mouse"
+include: adb-device.yaml

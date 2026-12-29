@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: Apache-2.0
+
+config MAC_TEXT_CONSOLE
+	bool "Compact Mac frame buffer text console (mactext)"
+	default y
+	depends on DT_HAS_APPLE_MAC_VIDEO_ENABLED
+	help
+	  85x34 text console with a 6x10 font on the built-in screen.
+	  API in <mac/mactext.h>.
+
+if MAC_TEXT_CONSOLE
+
+config MAC_TEXT_CONSOLE_PRINTK
+	bool "Send printk/stdout to the screen"
+	default y
+	depends on PRINTK
+	help
+	  Installs a printk and stdout hook. A previously installed hook (e.g.
+	  the UART console on the SCC) keeps receiving every character.
+
+config MAC_TEXT_CONSOLE_INIT_PRIORITY
+	int "Init priority"
+	default 61
+	help
+	  Must be after CONSOLE_INIT_PRIORITY so that the UART console hook
+	  is already installed and can be chained.
+
+config MAC_TEXT_CONSOLE_CURSOR_BLINK_MS
+	int "Cursor blink half-period in ms (0 = steady block)"
+	default 500
+	range 0 5000
+	help
+	  The cursor is an inverse block. While it is shown (mt_cursor_show),
+	  a k_timer toggles it every this many milliseconds; each write or
+	  cursor move makes it visible again immediately. 0 keeps a steady block.
+
+config MAC_TEXT_CONSOLE_JUMP_SCROLL_MS
+	int "Jump scroll interval in ms"
+	default 40
+	range 1 1000
+	help
+	  While text keeps scrolling, the screen is scrolled at most this often,
+	  by all lines written since (one frame buffer copy instead of one per
+	  line). The first scroll after a quiet period is shown at once. Also
+	  the longest delay before printk text without a newline appears.
+
+endif

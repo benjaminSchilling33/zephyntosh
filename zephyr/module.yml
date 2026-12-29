@@ -1,0 +1,12 @@
+# The repository root is a Zephyr module (west finds it as the manifest
+# repository). All code lives in modules/mac-classic: boards, SoC, drivers,
+# the features (opencode terminal, games, ...), libraries. Without west:
+# ZEPHYR_EXTRA_MODULES=<repo root>.
+name: mac-classic
+build:
+  cmake: modules/mac-classic
+  kconfig: modules/mac-classic/Kconfig
+  settings:
+    board_root: modules/mac-classic
+    soc_root: modules/mac-classic
+    dts_root: modules/mac-classic

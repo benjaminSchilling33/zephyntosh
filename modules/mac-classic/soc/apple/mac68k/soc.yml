@@ -1,0 +1,4 @@
+family:
+- name: mac68k
+  socs:
+  - name: mac68k_se

@@ -1,0 +1,20 @@
+common:
+  tags:
+    - scsi
+    - net
+    - mac
+  platform_allow:
+    - native_sim
+    - native_sim/native/64
+    - qemu_m68k/qemu_virt_m68k_m68000
+  integration_platforms:
+    - native_sim
+  timeout: 300
+tests:
+  net.daynaport.e2e: {}
+  net.daynaport.e2e.pdma:
+    extra_configs:
+      - CONFIG_SCSI_NCR5380_PDMA=y
+  net.daynaport.e2e.single_packet:
+    extra_configs:
+      - CONFIG_ETH_DAYNAPORT_MULTI_PACKET=n

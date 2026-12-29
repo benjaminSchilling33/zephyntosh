@@ -1,0 +1,15 @@
+[Unit]
+Description=macterm - telnet bridge from a vintage Mac to opencode
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h
+Environment=PATH=%h/.opencode/bin:/usr/local/bin:/usr/bin:/bin
+# Environment=MACTERM_PASSWORD=change-me
+ExecStart=/usr/bin/python3 %h/macterm/macterm.py --dir %h --port 2323
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

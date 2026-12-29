@@ -1,0 +1,17 @@
+# snow-headless script for samples/adb_echo (see snow_echo.sh)
+wait-serial a 60 ADB-ECHO-READY
+wait 1
+type Hello ADB!\n
+key shift+a
+key cmd+.
+key ctrl+c
+type caps:
+keydown capslock
+type abc
+keyup capslock
+type xyz\n
+mouse 20 10
+wait 6
+wait-serial a 5 caps:ABCxyz
+serial-read a
+screenshot @OUT@/adb-echo.png

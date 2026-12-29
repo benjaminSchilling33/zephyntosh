@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: Apache-2.0
+# zblocks: falling-block puzzle
+
+config MAC_BLOCKS_CORE
+	bool "zblocks game logic (portable, unit-tested)"
+	help
+	  Well, pieces, bag randomiser, key repeat, rotation with wall kicks,
+	  row clears, scoring, levels and the demo autopilot
+	  (<mac/blocks.h>). No OS dependencies.
+
+config MAC_BLOCKS
+	bool "zblocks: falling-block puzzle on the Mac screen (shell command zblocks)"
+	depends on SHELL_BACKEND_MAC
+	select MAC_BLOCKS_CORE
+	help
+	  The shell command `zblocks` takes over the screen and the ADB
+	  keyboard like `opencode` does. Left/Right (A/D) move, Up/W/X
+	  rotate, Z rotates back, Down/S soft drop, Space hard drop, C holds,
+	  P pauses, Q, Esc or Cmd-Q return to the shell. Only the well cells
+	  that changed are drawn each frame.
+
+if MAC_BLOCKS
+
+config MAC_BLOCKS_FPS
+	int "Frames per second"
+	default 30
+	range 10 60
+	help
+	  Timing in the game logic is in frames (tuned for 30). The frame
+	  timer runs on the system tick (120 Hz on the compact Mac): use a
+	  divisor of 120.
+
+endif

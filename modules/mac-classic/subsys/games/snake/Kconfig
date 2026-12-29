@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: Apache-2.0
+# zsnake: snake on the Mac screen, kites to eat
+
+config MAC_SNAKE_CORE
+	bool "zsnake game logic (portable, unit-tested)"
+	help
+	  Grid movement, turn queue, growth, wall/self collision, wrap mode,
+	  food and bonus star placement, speed curve and autopilot
+	  (<mac/snake.h>). No OS dependencies, no heap.
+
+config MAC_SNAKE
+	bool "zsnake: snake on the Mac screen (shell command zsnake)"
+	depends on SHELL_BACKEND_MAC
+	select MAC_SNAKE_CORE
+	help
+	  The shell command `zsnake [demo] [wrap] [seed N]` takes over the
+	  screen and the ADB keyboard like `opencode` does. Arrows or WASD
+	  steer, Space starts/pauses, P pauses, Q, Esc or Cmd-Q return to the
+	  shell. Draws straight into the frame buffer, a few cells per step.

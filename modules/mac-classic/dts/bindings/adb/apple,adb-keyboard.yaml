@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
+description: Apple ADB keyboard (Standard / Extended), Talk R0 key reports
+compatible: "apple,adb-keyboard"
+include: adb-device.yaml

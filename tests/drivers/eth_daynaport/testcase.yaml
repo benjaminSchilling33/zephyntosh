@@ -1,0 +1,28 @@
+common:
+  tags:
+    - scsi
+    - net
+    - mac
+  platform_allow:
+    - native_sim
+    - native_sim/native/64
+    - qemu_m68k/qemu_virt_m68k_m68000
+  integration_platforms:
+    - native_sim
+  timeout: 180
+tests:
+  drivers.ethernet.daynaport.pio: {}
+  drivers.ethernet.daynaport.pio_ref:
+    extra_configs:
+      - CONFIG_SCSI_NCR5380_FAST_PIO=n
+  drivers.ethernet.daynaport.pdma:
+    extra_configs:
+      - CONFIG_SCSI_NCR5380_PDMA=y
+  drivers.ethernet.daynaport.blind:
+    extra_configs:
+      - CONFIG_SCSI_NCR5380_PDMA=y
+      - CONFIG_SCSI_NCR5380_PDMA_BLIND=y
+      - CONFIG_ETH_DAYNAPORT_RX_BLIND=y
+  drivers.ethernet.daynaport.single_packet:
+    extra_configs:
+      - CONFIG_ETH_DAYNAPORT_MULTI_PACKET=n

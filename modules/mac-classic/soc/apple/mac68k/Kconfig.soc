@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: Apache-2.0
+# Apple compact Macintosh family. mac68k_se = SE-class machine: 68000 at
+# 7.8336 MHz, VIA 6522, SCC 8530, NCR 5380/53C80, ADB transceiver
+# (Macintosh SE, SE FDHD, Classic).
+
+config SOC_FAMILY_MAC68K
+	bool
+
+config SOC_MAC68K_SE
+	bool
+	select SOC_FAMILY_MAC68K
+
+config SOC_FAMILY
+	default "mac68k" if SOC_FAMILY_MAC68K
+
+config SOC
+	default "mac68k_se" if SOC_MAC68K_SE

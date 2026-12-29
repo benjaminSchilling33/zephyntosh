@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: Apache-2.0
+description: |
+  ADB host of the Macintosh SE / Classic: the ADB transceiver (342S0440)
+  behind the VIA shift register (CB1 clock / CB2 data), ST0/ST1 on VIA
+  PB4/PB5 and the transceiver /INT on PB3 (docs/hardware-reference.md
+  "ADB transceiver").
+
+  The node is a child of the "apple,mac-via" interrupt controller (board
+  file mac68k_se.dtsi already has it, disabled). The driver uses the VIA
+  through <mac/via.h> and the shift-register interrupt through
+  IRQ_CONNECT(DT_IRQN(node)); the interrupt cell is the IFR bit, 2.
+  ADB devices are optional children with reg = <ADB address>.
+
+  Example (board overlay enabling it):
+
+    &adb {
+        status = "okay";
+        poll-interval-ms = <16>;
+        #address-cells = <1>;
+        #size-cells = <0>;
+        keyboard@2 { compatible = "apple,adb-keyboard"; reg = <2>; };
+        mouse@3 { compatible = "apple,adb-mouse"; reg = <3>; };
+    };
+
+compatible: "apple,mac-adb"
+
+include: base.yaml
+
+bus: adb
+
+properties:
+  interrupts:
+    required: true
+    description: VIA interrupt line (IFR bit) of the shift register, <2>.
+  "#address-cells":
+    const: 1
+  "#size-cells":
+    const: 0
+  poll-interval-ms:
+    type: int
+    default: 16
+    description: |
+      Period of the host's explicit Talk Register 0 to the primary device
+      (keyboard), on top of the transceiver's own autopoll. 0 disables it.

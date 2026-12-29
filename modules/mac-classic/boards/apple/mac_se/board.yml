@@ -1,0 +1,6 @@
+board:
+  name: mac_se
+  full_name: Apple Macintosh SE / SE FDHD
+  vendor: apple
+  socs:
+    - name: mac68k_se

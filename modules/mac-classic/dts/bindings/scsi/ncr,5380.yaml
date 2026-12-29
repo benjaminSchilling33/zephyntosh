@@ -1,0 +1,91 @@
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  NCR 5380 / 53C80 SCSI protocol controller used as a polled initiator.
+
+  Register n is read at regs-base + (n << reg-shift) and written at
+  regs-base + (n << reg-shift) + write-offset. Pseudo-DMA (DACK) data is
+  read at dack-base + dack-read-offset and written at
+  dack-base + dack-write-offset.
+
+  Macintosh SE / Classic (docs/hardware-reference.md "NCR 5380"; mac_rom
+  include/hwregs.inc:125-136, se/os/scsi_mgr.s:598-607):
+
+    scsi: scsi@580000 {
+        compatible = "ncr,5380";
+        reg = <0x580000 0x80>, <0x580200 0x80>;
+        reg-names = "regs", "dack";
+        reg-shift = <4>;
+        write-offset = <1>;
+        dack-read-offset = <0x60>;
+        dack-write-offset = <0x01>;
+        host-id = <7>;
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        dayna: ethernet@4 {
+            compatible = "dayna,scsi-link";
+            reg = <4>;
+        };
+    };
+
+compatible: "ncr,5380"
+
+include: base.yaml
+
+bus: scsi
+
+properties:
+  reg:
+    required: true
+    description: |
+      First entry: register block. Optional second entry: pseudo-DMA (DACK)
+      window, required for CONFIG_SCSI_NCR5380_PDMA.
+
+  reg-names:
+    description: '"regs" and optionally "dack".'
+
+  reg-shift:
+    type: int
+    default: 4
+    description: log2 of the register stride (Mac 0x10 -> 4).
+
+  write-offset:
+    type: int
+    default: 1
+    description: |
+      Added to the register address for writes (the Mac decodes reads on the
+      even and writes on the odd byte lane).
+
+  dack-read-offset:
+    type: int
+    default: 0x60
+    description: |
+      Offset of the DACK read address in the dack window. The SE/Classic
+      need the register-6 (IDR) slot, i.e. 0x60.
+
+  dack-write-offset:
+    type: int
+    default: 0x01
+    description: Offset of the DACK write address in the dack window.
+
+  host-id:
+    type: int
+    default: 7
+    description: Initiator SCSI ID (0..7).
+
+  selection-timeout-ms:
+    type: int
+    default: 250
+    description: How long to wait for the target to answer selection.
+
+  reset-recovery-ms:
+    type: int
+    default: 250
+    description: Delay after a bus reset before the next command.
+
+  "#address-cells":
+    const: 1
+
+  "#size-cells":
+    const: 0

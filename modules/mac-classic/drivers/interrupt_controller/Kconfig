@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+
+config MAC_VIA_INTC
+	bool "Apple compact Mac VIA interrupt controller"
+	default y
+	depends on DT_HAS_APPLE_MAC_VIA_ENABLED
+	select MULTI_LEVEL_INTERRUPTS
+	select 2ND_LEVEL_INTERRUPTS
+	help
+	  VIA 6522 as a second-level interrupt controller on CPU level 1
+	  (IFR/IER bits 0..6 are the lines). Also dispatches level 3
+	  (VIA and SCC together). The ISR-table geometry defaults live in
+	  soc/apple/mac68k/Kconfig.defconfig.

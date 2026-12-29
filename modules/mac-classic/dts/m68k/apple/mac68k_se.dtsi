@@ -1,0 +1,198 @@
+/*
+ * Apple compact Macintosh, SE class (Macintosh SE, SE FDHD, Classic), 4 MB.
+ * Addresses: docs/hardware-reference.md "Memory map" (mac_rom
+ * include/hwregs.inc, MAME mac128.cpp).
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+#include <m68k/m68000.dtsi>
+#include <zephyr/dt-bindings/interrupt-controller/m68k.h>
+
+/ {
+	chosen {
+		zephyr,sram = &ram0;
+		zephyr,system-timer = &via_timer;
+		zephyr,display = &video;
+		mac,text-console = &video;
+	};
+
+	/*
+	 * Zephyr owns 0x000000-0x3EFFFF (vector table at 0; docs/design.md
+	 * "Vector table at address 0", "Zephyr RAM ends at 0x3F0000").
+	 */
+	ram0: memory@0 {
+		device_type = "memory";
+		reg = <0x000000 0x3f0000>;
+	};
+
+	/*
+	 * 0x3F0000-0x3FFFFF: boot-info (0x3F0000), loader trampoline
+	 * (0x3F1000), alternate and main screen/sound buffers.
+	 */
+	highmem: memory@3f0000 {
+		compatible = "zephyr,memory-region";
+		reg = <0x3f0000 0x10000>;
+		zephyr,memory-region = "MAC_HIGHMEM";
+	};
+
+	video: framebuffer@3fa700 {
+		compatible = "apple,mac-video";
+		reg = <0x3fa700 0x5580>;
+		width = <512>;
+		height = <342>;
+		stride = <64>;
+	};
+
+	soc {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		compatible = "simple-bus";
+		ranges;
+
+		via: interrupt-controller@efe1fe {
+			compatible = "apple,mac-via";
+			reg = <0xefe1fe 0x2000>;
+			reg-shift = <9>;
+			clock-frequency = <783360>;
+			interrupt-controller;
+			#interrupt-cells = <1>;
+			interrupt-parent = <&m68k_cpu_intc>;
+			interrupts = <M68K_IRQ_AUTOVECTOR(1)>;
+			status = "okay";
+
+			via_timer: timer {
+				compatible = "apple,mac-via-timer";
+				interrupt-parent = <&via>;
+				interrupts = <6>;		/* T1 */
+				status = "okay";
+			};
+
+			/*
+			 * ADB transceiver: VIA shift register (IFR bit 2), PB4/PB5
+			 * = ST0/ST1, PB3 = /INT (docs/hardware-reference.md
+			 * "ADB transceiver"). Driver:
+			 * drivers/adb/adb_mac_via.c. The boards enable it with the
+			 * keyboard; the mouse is optional.
+			 */
+			adb: adb {
+				compatible = "apple,mac-adb";
+				interrupt-parent = <&via>;
+				interrupts = <2>;		/* SR */
+				poll-interval-ms = <16>;
+				#address-cells = <1>;
+				#size-cells = <0>;
+				status = "disabled";
+
+				adb_kbd: keyboard@2 {
+					compatible = "apple,adb-keyboard";
+					reg = <2>;
+					status = "disabled";
+				};
+
+				adb_mouse: mouse@3 {
+					compatible = "apple,adb-mouse";
+					reg = <3>;
+					status = "disabled";
+				};
+			};
+		};
+
+		scc: serial@9ffff8 {
+			compatible = "apple,mac-scc";
+			reg = <0x9ffff8 0x8>, <0xbffff9 0x8>;
+			reg-names = "read", "write";
+			clock-frequency = <3672000>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "okay";
+
+			scc_a: channel@0 {
+				compatible = "apple,mac-scc-channel";
+				reg = <0>;
+				current-speed = <9600>;
+				status = "okay";
+			};
+
+			scc_b: channel@1 {
+				compatible = "apple,mac-scc-channel";
+				reg = <1>;
+				current-speed = <9600>;
+				status = "disabled";
+			};
+		};
+
+		/*
+		 * NCR 5380 (SE) / 53C80 (Classic). Read register n at base +
+		 * 0x10*n, write at +1; pseudo-DMA via the +0x200 alias
+		 * (docs/hardware-reference.md "NCR 5380"). The ncr,5380
+		 * binding defaults (reg-shift 4,
+		 * write-offset 1, dack-read 0x60, dack-write 0x01) match this
+		 * wiring. The driver polls; the interrupt (VIA PB6 masked) is unused.
+		 * Drivers: drivers/scsi/scsi_ncr5380.c, drivers/ethernet/eth_daynaport.c.
+		 */
+		scsi: scsi@580000 {
+			compatible = "ncr,5380";
+			reg = <0x580000 0x80>, <0x580200 0x80>;
+			reg-names = "regs", "dack";
+			interrupt-parent = <&m68k_cpu_intc>;
+			interrupts = <M68K_IRQ_AUTOVECTOR(2)>;
+			host-id = <7>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+
+			/*
+			 * BlueSCSI v2 DaynaPORT (an "NE4.hda" file on the SD card).
+			 * reg = <0xff> probes IDs 6..0 by INQUIRY instead.
+			 */
+			dayna: ethernet@4 {
+				compatible = "dayna,scsi-link";
+				reg = <4>;
+				poll-active-ms = <8>;	/* one 120 Hz tick */
+				poll-idle-ms = <50>;
+				status = "disabled";
+			};
+
+			/*
+			 * The ZBoot boot disk (BlueSCSI "HD2_512.hda") as flash for
+			 * MCUmgr image management (drivers/flash/flash_scsi_disk.c).
+			 * Layout = loader/mkdisk.py: loader and boot control block
+			 * below 64 KiB, two image slots of 992 KiB.
+			 */
+			bootdisk: disk@2 {
+				compatible = "zom,scsi-disk-flash";
+				reg = <2>;
+				size = <0x200000>;
+				status = "disabled";
+
+				partitions {
+					compatible = "fixed-partitions";
+					#address-cells = <1>;
+					#size-cells = <1>;
+
+					boot_partition: partition@0 {
+						label = "zboot";
+						reg = <0x0 0x10000>;
+						read-only;
+					};
+					slot0_partition: partition@10000 {
+						label = "image-0";
+						reg = <0x10000 0xf8000>;
+					};
+					slot1_partition: partition@108000 {
+						label = "image-1";
+						reg = <0x108000 0xf8000>;
+					};
+				};
+			};
+		};
+
+		/* IWM (SE) / SWIM (SE FDHD, Classic); not used, listed for reference. */
+		swim: floppy@dfe1ff {
+			compatible = "apple,mac-swim";
+			reg = <0xdfe1ff 0x2000>;
+			status = "disabled";
+		};
+	};
+};

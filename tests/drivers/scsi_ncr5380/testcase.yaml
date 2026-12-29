@@ -1,0 +1,23 @@
+common:
+  tags:
+    - scsi
+    - mac
+  platform_allow:
+    - native_sim
+    - native_sim/native/64
+    - qemu_m68k/qemu_virt_m68k_m68000
+  integration_platforms:
+    - native_sim
+  timeout: 120
+tests:
+  drivers.scsi.ncr5380.pio: {}
+  drivers.scsi.ncr5380.pio_ref:
+    extra_configs:
+      - CONFIG_SCSI_NCR5380_FAST_PIO=n
+  drivers.scsi.ncr5380.pdma:
+    extra_configs:
+      - CONFIG_SCSI_NCR5380_PDMA=y
+  drivers.scsi.ncr5380.blind:
+    extra_configs:
+      - CONFIG_SCSI_NCR5380_PDMA=y
+      - CONFIG_SCSI_NCR5380_PDMA_BLIND=y

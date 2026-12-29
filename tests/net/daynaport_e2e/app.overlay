@@ -1,0 +1,18 @@
+/ {
+	scsi: scsi@580000 {
+		compatible = "ncr,5380";
+		reg = <0x580000 0x80>, <0x580200 0x80>;
+		reg-names = "regs", "dack";
+		host-id = <7>;
+		reset-recovery-ms = <20>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		dayna: ethernet@4 {
+			compatible = "dayna,scsi-link";
+			reg = <4>;
+			poll-active-ms = <5>;
+			poll-idle-ms = <20>;
+		};
+	};
+};

@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+
+menu "Apple compact Macintosh (mac-classic module)"
+rsource "drivers/Kconfig"
+rsource "subsys/shell/Kconfig"
+rsource "subsys/banner/Kconfig"
+rsource "subsys/netcfg/Kconfig"
+rsource "subsys/ota/Kconfig"
+rsource "subsys/games/pong/Kconfig"
+rsource "subsys/games/snake/Kconfig"
+rsource "subsys/games/blocks/Kconfig"
+rsource "subsys/demo/Kconfig"
+rsource "subsys/web/Kconfig"
+rsource "subsys/maccon/Kconfig"
+rsource "lib/floppy/Kconfig"
+endmenu

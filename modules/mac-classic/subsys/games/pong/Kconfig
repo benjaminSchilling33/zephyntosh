@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: Apache-2.0
+# zpong: two-player Pong with a Zephyr kite as the ball
+
+config MAC_PONG_CORE
+	bool "zpong game logic (portable, unit-tested)"
+	help
+	  Paddles, kite physics in fixed point, bounces, scoring and the
+	  serve/pause/game-over states (<mac/pong.h>). No OS dependencies.
+
+config MAC_PONG
+	bool "zpong: two-player Pong on the Mac screen (shell command zpong)"
+	depends on SHELL_BACKEND_MAC
+	select MAC_PONG_CORE
+	help
+	  The shell command `zpong` takes over the screen and the ADB
+	  keyboard like `opencode` does. Left player W/S, right player
+	  Up/Down (or O/L), Space serves/pauses, P pauses, Q, Esc or Cmd-Q
+	  return to the shell. Draws straight into the frame buffer and only
+	  touches what changed each frame.
+
+if MAC_PONG
+
+config MAC_PONG_FPS
+	int "Frames per second"
+	default 30
+	range 10 60
+	help
+	  Game speed is per frame, so this also scales the speed. The frame
+	  timer runs on the system tick (120 Hz on the compact Mac): use a
+	  divisor of 120.
+
+endif

@@ -1,0 +1,73 @@
+From 9d4a3b64ae1b89d5413dcccc7714a5b5a7e61628 Mon Sep 17 00:00:00 2001
+From: Benjamin Schilling <benjaminschilling33@gmail.com>
+Date: Mon, 28 Dec 2026 14:31:38 +0100
+Subject: [PATCH 5/6] arch: m68k: build 68000 and 68010 code with
+ -mstrict-align
+
+The 68000 and 68010 raise an address error on word and long accesses to
+odd addresses. GCC must therefore never widen byte accesses (packed
+struct members, memcpy() of unknown alignment, adjacent byte stores
+merged by the store-merging pass) into word or long accesses.
+
+-mstrict-align is the option that guarantees this. m68k-zephyr-elf GCC
+14.3 already enables it by default for -m68000 and -m68010, so the flag
+does not change the generated code (samples/subsys/shell/shell_module
+on qemu_virt_m68k_m68000 disassembles identically with and without it);
+it documents the requirement and protects against toolchains configured
+with a different default. With -mno-strict-align the same GCC emits
+misaligned move.l/move.w for packed members, memcpy() and merged byte
+stores.
+
+-fno-store-merging is not added. Under strict alignment store merging
+only combines stores whose alignment is known, e.g. to stack slots;
+disabling it grows shell_module's .text by 70 bytes without removing any
+misaligned access.
+
+Also note in the board documentation that QEMU does not raise address
+errors for misaligned accesses or bus errors on these CPUs.
+
+Signed-off-by: Benjamin Schilling <benjaminschilling33@gmail.com>
+---
+ arch/m68k/CMakeLists.txt       | 10 ++++++++++
+ boards/qemu/m68k/doc/index.rst |  4 ++++
+ 2 files changed, 14 insertions(+)
+
+diff --git a/arch/m68k/CMakeLists.txt b/arch/m68k/CMakeLists.txt
+index 615995a80e6..e288c903678 100644
+--- a/arch/m68k/CMakeLists.txt
++++ b/arch/m68k/CMakeLists.txt
+@@ -3,6 +3,16 @@
+ zephyr_compile_options_ifdef(CONFIG_CPU_M68000 -m68000)
+ zephyr_compile_options_ifdef(CONFIG_CPU_M68010 -m68010)
+ 
++# The 68000 and 68010 raise an address error on word and long accesses to
++# odd addresses. GCC must then never widen byte accesses to packed members,
++# memcpy() of unknown alignment or adjacent byte stores (store merging) into
++# word/long accesses. -mstrict-align is what prevents that; m68k-zephyr-elf
++# GCC 14 already enables it by default for these CPUs, so the flag only
++# guards against toolchains configured otherwise. It also covers store
++# merging, so -fno-store-merging is not needed.
++zephyr_compile_options_ifdef(CONFIG_CPU_M68000 -mstrict-align)
++zephyr_compile_options_ifdef(CONFIG_CPU_M68010 -mstrict-align)
++
+ set_property(GLOBAL PROPERTY PROPERTY_OUTPUT_FORMAT "elf32-m68k")
+ 
+ zephyr_library_include_directories(${ZEPHYR_BASE}/arch/common/include)
+diff --git a/boards/qemu/m68k/doc/index.rst b/boards/qemu/m68k/doc/index.rst
+index 8f694c8b0bf..40e95da56e8 100644
+--- a/boards/qemu/m68k/doc/index.rst
++++ b/boards/qemu/m68k/doc/index.rst
+@@ -60,6 +60,10 @@ Known limitations
+ * The board does not provide networking or Bluetooth devices.
+ * The image is loaded into RAM. The board does not provide flash or persistent
+   storage.
++* QEMU's 68000 and 68010 models perform misaligned word and long accesses
++  (including through an odd stack pointer) without raising an address error,
++  and never raise a bus error. Code that passes here can still fault on real
++  hardware; the arch tests synthesize these exception frames instead.
+ 
+ Programming and Debugging
+ *************************
+-- 
+2.47.3
+

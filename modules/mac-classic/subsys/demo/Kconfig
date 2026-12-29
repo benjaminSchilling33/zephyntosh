@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: Apache-2.0
+# zdemo: demoscene-style demo for 40C3
+
+config MAC_DEMO_CORE
+	bool "zdemo math (portable, unit-tested)"
+	help
+	  Sine and reciprocal tables, fixed-point rotation and projection,
+	  ordered dither, easing, the timeline, interference ring spans,
+	  rotozoom/twister parameters and the scroller layout (<mac/demo.h>).
+	  No OS dependencies.
+
+config MAC_DEMO
+	bool "zdemo: 40C3 demo on the Mac screen (shell command zdemo)"
+	depends on SHELL_BACKEND_MAC
+	select MAC_DEMO_CORE
+	help
+	  The shell command `zdemo` takes over the screen and the ADB keyboard
+	  like the games do and plays a ~2:40 demo: intro, filled 3D vectors,
+	  interference circles, rotozoomer, twister, sine scroller, credits.
+	  Space skips a part, Q, Esc or Cmd-Q return to the shell, `zdemo loop`
+	  starts over after the credits. About 450 KB of static RAM
+	  (pre-shifted bitmaps, texture, scroller strips).
+
+if MAC_DEMO
+
+config MAC_DEMO_MAX_FPS
+	int "Frame rate cap"
+	default 60
+	range 10 60
+	help
+	  Frames are drawn as fast as the effect allows, up to this rate
+	  (the demo timeline runs on the clock, not on frames). The default
+	  is the refresh rate of the screen: a frame that is ready earlier
+	  could not be seen. The frame timer runs on the system tick (120 Hz
+	  on the compact Mac): use a divisor of 120.
+
+endif

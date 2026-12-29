@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: Apache-2.0
+description: |
+  Emulated VIA (SR/ACR/IFR/IER/port B) + ADB transceiver + ADB keyboard
+  (address 2) and mouse (address 3), for tests on native_sim. Backs the
+  fake <mac/via.h> (emul/include) and raises the interrupt line of its
+  "apple,mac-adb" child node.
+
+compatible: "zephyr,adb-via-emul"
+
+include: [base.yaml, interrupt-controller.yaml]
+
+properties:
+  "#interrupt-cells":
+    const: 1
+  no-keyboard:
+    type: boolean
+    description: Start without the keyboard connected
+  no-mouse:
+    type: boolean
+    description: Start without the mouse connected
+  keyboard-handler-id:
+    type: int
+    default: 2
+    description: Handler ID of the emulated keyboard (2 = Apple Extended/Standard)
+
+interrupt-cells:
+  - irq

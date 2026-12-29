@@ -1,0 +1,385 @@
+From 2bcd4d1f950f7a64b5599e93c4ca92841e7b056c Mon Sep 17 00:00:00 2001
+From: Benjamin Schilling <benjaminschilling33@gmail.com>
+Date: Mon, 28 Dec 2026 14:28:54 +0100
+Subject: [PATCH 4/6] arch: m68k: keep the boot stack and TLS blocks long-word
+ aligned
+
+reset.S reserved __tls_size bytes for the bootstrap TLS block below the
+top of the interrupt stack and used the result as the stack pointer.
+__tls_size can be odd: with the toolchain picolibc, THREAD_LOCAL_STORAGE
+is forced on, and an empty .tdata (alignment 1) placed right after an
+odd-sized .rodata starts the TLS block on an odd address. hello_world on
+qemu_virt_m68k_m68000 linked with __tdata_start = 0x5607 and
+__tls_size = 5, so the first push in reset.S used an odd SSP. A real
+68000 takes an address error there (seen in the Snow Mac SE emulator);
+QEMU does not trap misaligned accesses, so the QEMU tests passed.
+
+- End .rodata on a 4-byte boundary in the m68k linker script. An ALIGN()
+  between .rodata and .tdata does not help: ld ignores it when .tdata
+  is empty.
+- Assert at link time that the TLS block starts on an even address.
+- Round the boot stack pointer down to a long word after reserving the
+  TLS block, and round each thread's TLS block (and thus its initial
+  stack) down to a long word in arch_tls_stack_setup(), because the
+  block size itself can be odd.
+- Size and initialize TLS blocks from the real linker layout
+  (__m68k_tdata_size, __m68k_tls_block_size). The generic
+  z_tls_data_size()/z_tls_copy() put .tbss __tdata_size bytes after the
+  block start, which is wrong when .tbss is more aligned than .tdata,
+  and __tls_size uses the .tdata load address on XIP.
+
+tests/arch/m68k/tls_align checks, with stacks filled with 0xaa, that the
+boot SSP, the boot TLS block and the TLS blocks of the main and a new
+thread are aligned and correctly initialized.
+
+Based on a proposed fix from the Macintosh Classic/SE board work.
+
+Signed-off-by: Benjamin Schilling <benjaminschilling33@gmail.com>
+---
+ arch/m68k/core/reset.S                   |  11 +-
+ arch/m68k/core/thread.c                  |  37 +++++-
+ include/zephyr/arch/m68k/linker.ld       |  24 ++++
+ tests/arch/m68k/tls_align/CMakeLists.txt |   7 ++
+ tests/arch/m68k/tls_align/prj.conf       |   4 +
+ tests/arch/m68k/tls_align/src/main.c     | 149 +++++++++++++++++++++++
+ tests/arch/m68k/tls_align/testcase.yaml  |  11 ++
+ 7 files changed, 236 insertions(+), 7 deletions(-)
+ create mode 100644 tests/arch/m68k/tls_align/CMakeLists.txt
+ create mode 100644 tests/arch/m68k/tls_align/prj.conf
+ create mode 100644 tests/arch/m68k/tls_align/src/main.c
+ create mode 100644 tests/arch/m68k/tls_align/testcase.yaml
+
+diff --git a/arch/m68k/core/reset.S b/arch/m68k/core/reset.S
+index 093451cf9c6..7ef8e973b31 100644
+--- a/arch/m68k/core/reset.S
++++ b/arch/m68k/core/reset.S
+@@ -11,6 +11,7 @@ GTEXT(__start)
+ GTEXT(z_prep_c)
+ #ifdef CONFIG_THREAD_LOCAL_STORAGE
+ GTEXT(z_m68k_tls_init)
++GDATA(__m68k_tls_block_size)
+ #endif
+ 
+ SECTION_FUNC(TEXT, __start)
+@@ -19,7 +20,15 @@ SECTION_FUNC(TEXT, __start)
+ 	adda.l	#__z_interrupt_stack_SIZEOF, %sp
+ #ifdef CONFIG_THREAD_LOCAL_STORAGE
+ 	/* Keep bootstrap TLS above the downward-growing runtime stack. */
+-	suba.l	#__tls_size, %sp
++	suba.l	#__m68k_tls_block_size, %sp
++	/*
++	 * Round down to a long word: an odd SSP raises an address error at
++	 * the first push on a real 68000 (QEMU does not trap it). The TLS
++	 * block size can be odd, e.g. for a .tbss of byte variables only.
++	 */
++	move.l	%sp, %d0
++	andi.w	#0xfffc, %d0
++	movea.l	%d0, %sp
+ 	move.l	%sp, -(%sp)
+ 	jbsr	z_m68k_tls_init
+ 	addq.l	#4, %sp
+diff --git a/arch/m68k/core/thread.c b/arch/m68k/core/thread.c
+index ae40d93278a..0fc31bd34d7 100644
+--- a/arch/m68k/core/thread.c
++++ b/arch/m68k/core/thread.c
+@@ -8,6 +8,7 @@
+ #include <kernel_internal.h>
+ 
+ #ifdef CONFIG_THREAD_LOCAL_STORAGE
++#include <string.h>
+ #include <kernel_tls.h>
+ 
+ /* GCC's m68k local-exec ABI biases TP by 0x7000 from the TLS block. */
+@@ -16,22 +17,46 @@
+ /* Initialized by reset.S before BSS is cleared. */
+ __noinit uintptr_t z_m68k_tls_ptr;
+ 
++/*
++ * The 68000 traps on word and long accesses to odd addresses, so keep the
++ * TLS block, and the stack below it, long-word aligned even if the TLS
++ * size is odd.
++ */
++#define M68K_TLS_ALIGN 4U
++
++BUILD_ASSERT(!IS_ENABLED(CONFIG_STACK_CANARIES_TLS_PREPEND),
++	     "m68k TLS block layout does not include the stack canary section");
++
++/* Exact .tdata size and TLS block size, from the m68k linker script. */
++extern char __m68k_tdata_size[];
++extern char __m68k_tls_block_size[];
++
+ void FUNC_NO_STACK_PROTECTOR z_m68k_tls_init(char *tls);
+ 
++static inline FUNC_NO_STACK_PROTECTOR void m68k_tls_copy(char *dest)
++{
++	const size_t data_size = (size_t)(uintptr_t)__m68k_tdata_size;
++	const size_t block_size = (size_t)(uintptr_t)__m68k_tls_block_size;
++
++	/* .tdata, then zero the padding before .tbss and .tbss itself. */
++	memcpy(dest, __tdata_start, data_size);
++	memset(dest + data_size, 0, block_size - data_size);
++}
++
+ size_t arch_tls_stack_setup(struct k_thread *new_thread, char *stack_ptr)
+ {
+-	size_t tls_size = z_tls_data_size();
++	char *tls = (char *)ROUND_DOWN(stack_ptr - (size_t)(uintptr_t)__m68k_tls_block_size,
++				       M68K_TLS_ALIGN);
+ 
+-	stack_ptr -= tls_size;
+-	z_tls_copy(stack_ptr);
+-	new_thread->tls = POINTER_TO_UINT(stack_ptr) + M68K_TLS_TP_OFFSET;
++	m68k_tls_copy(tls);
++	new_thread->tls = POINTER_TO_UINT(tls) + M68K_TLS_TP_OFFSET;
+ 
+-	return tls_size;
++	return stack_ptr - tls;
+ }
+ 
+ void FUNC_NO_STACK_PROTECTOR z_m68k_tls_init(char *tls)
+ {
+-	z_tls_copy(tls);
++	m68k_tls_copy(tls);
+ 	z_m68k_tls_ptr = POINTER_TO_UINT(tls) + M68K_TLS_TP_OFFSET;
+ }
+ 
+diff --git a/include/zephyr/arch/m68k/linker.ld b/include/zephyr/arch/m68k/linker.ld
+index 2a3a697488b..2f84a07602e 100644
+--- a/include/zephyr/arch/m68k/linker.ld
++++ b/include/zephyr/arch/m68k/linker.ld
+@@ -88,6 +88,13 @@ SECTIONS
+ 		*(.rodata)
+ 		*(.rodata.*)
+ #include <snippets-rodata.ld>
++		/*
++		 * Without this, an odd-sized .rodata leaves the location counter
++		 * odd and an empty .tdata, which follows, starts the TLS block on
++		 * an odd address. An ALIGN() between the two output sections is
++		 * ignored when .tdata is empty.
++		 */
++		. = ALIGN(4);
+ 	} GROUP_LINK_IN(ROMABLE_REGION)
+ 
+ #include <zephyr/linker/cplusplus-rom.ld>
+@@ -98,6 +105,23 @@ SECTIONS
+ #endif
+ 
+ #include <zephyr/linker/thread-local-storage.ld>
++#ifdef CONFIG_THREAD_LOCAL_STORAGE
++	/*
++	 * The 68000 raises an address error on word and long accesses to odd
++	 * addresses, including through an odd stack pointer.
++	 */
++	ASSERT((ADDR(tdata) & 1) == 0, "m68k: TLS block starts on an odd address")
++
++	/*
++	 * Exact TLS block layout, used by arch/m68k/core/{reset.S,thread.c}.
++	 * The generic z_tls_data_size()/z_tls_copy() place .tbss
++	 * __tdata_size bytes (.tdata rounded to its own alignment) after the
++	 * block start, which is wrong when .tbss has the larger alignment,
++	 * and __tls_size is based on the load address of .tdata on XIP.
++	 */
++	PROVIDE(__m68k_tdata_size = SIZEOF(tdata));
++	PROVIDE(__m68k_tls_block_size = ADDR(tbss) + SIZEOF(tbss) - ADDR(tdata));
++#endif
+ 
+ 	SECTION_DATA_PROLOGUE(_DATA_SECTION_NAME,,)
+ 	{
+diff --git a/tests/arch/m68k/tls_align/CMakeLists.txt b/tests/arch/m68k/tls_align/CMakeLists.txt
+new file mode 100644
+index 00000000000..bc9686b280b
+--- /dev/null
++++ b/tests/arch/m68k/tls_align/CMakeLists.txt
+@@ -0,0 +1,7 @@
++# SPDX-License-Identifier: Apache-2.0
++
++cmake_minimum_required(VERSION 3.20.0)
++find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
++project(m68k_tls_align)
++
++target_sources(app PRIVATE src/main.c)
+diff --git a/tests/arch/m68k/tls_align/prj.conf b/tests/arch/m68k/tls_align/prj.conf
+new file mode 100644
+index 00000000000..7b12423f8e3
+--- /dev/null
++++ b/tests/arch/m68k/tls_align/prj.conf
+@@ -0,0 +1,4 @@
++CONFIG_ZTEST=y
++CONFIG_THREAD_LOCAL_STORAGE=y
++# Fill stacks with 0xaa so that TLS bytes left uninitialized are visible.
++CONFIG_INIT_STACKS=y
+diff --git a/tests/arch/m68k/tls_align/src/main.c b/tests/arch/m68k/tls_align/src/main.c
+new file mode 100644
+index 00000000000..37708237d30
+--- /dev/null
++++ b/tests/arch/m68k/tls_align/src/main.c
+@@ -0,0 +1,149 @@
++/*
++ * Copyright (c) 2026 The Zephyr Project Contributors
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++/*
++ * The 68000 raises an address error on word and long accesses to odd
++ * addresses, including pushes through an odd stack pointer. QEMU does not
++ * trap these, so check the alignment of the boot stack and TLS blocks
++ * explicitly. The TLS image mixes a 3-byte .tdata with 1, 2 and 4-byte
++ * .tbss variables, and the stacks are filled with 0xaa so that TLS bytes the
++ * arch fails to initialize show up.
++ */
++
++#include <zephyr/kernel.h>
++#include <zephyr/init.h>
++#include <zephyr/ztest.h>
++#include <string.h>
++
++#define M68K_TLS_TP_OFFSET 0x7000U
++
++extern uintptr_t z_m68k_tls_ptr;
++extern char __tdata_start[];
++extern char __tdata_size[];
++extern char __tls_size[];
++
++static Z_THREAD_LOCAL uint8_t tls_bytes[3] = {0x11, 0x22, 0x33};
++static Z_THREAD_LOCAL uint8_t tls_bss8;
++static Z_THREAD_LOCAL uint16_t tls_bss16;
++static Z_THREAD_LOCAL uint32_t tls_bss32;
++
++static uintptr_t boot_sp;
++static uintptr_t boot_tls;
++
++static int capture_boot_state(void)
++{
++	uintptr_t sp;
++
++	__asm__ volatile("move.l %%sp,%0" : "=d"(sp));
++	boot_sp = sp;
++	boot_tls = z_m68k_tls_ptr - M68K_TLS_TP_OFFSET;
++
++	return 0;
++}
++
++/* EARLY init still runs on the boot (interrupt) stack set up by reset.S. */
++SYS_INIT(capture_boot_state, EARLY, 0);
++
++struct tls_snapshot {
++	uintptr_t block;
++	uintptr_t sp;
++	uintptr_t tdata_addr;
++	uintptr_t bss16_addr;
++	uintptr_t bss32_addr;
++	uint8_t bytes[3];
++	uint8_t bss8;
++	uint16_t bss16;
++	uint32_t bss32;
++};
++
++static void take_snapshot(struct tls_snapshot *s)
++{
++	uintptr_t sp;
++
++	__asm__ volatile("move.l %%sp,%0" : "=d"(sp));
++	s->sp = sp;
++	s->block = z_m68k_tls_ptr - M68K_TLS_TP_OFFSET;
++	s->tdata_addr = POINTER_TO_UINT(&tls_bytes[0]);
++	s->bss16_addr = POINTER_TO_UINT(&tls_bss16);
++	s->bss32_addr = POINTER_TO_UINT(&tls_bss32);
++	memcpy(s->bytes, tls_bytes, sizeof(s->bytes));
++	s->bss8 = tls_bss8;
++	s->bss16 = tls_bss16;
++	s->bss32 = tls_bss32;
++}
++
++static void check_snapshot(const struct tls_snapshot *s, const char *who)
++{
++	zassert_equal(s->sp & 1U, 0U, "%s: odd SP 0x%lx", who, (unsigned long)s->sp);
++	zassert_equal(s->block & 3U, 0U, "%s: TLS block 0x%lx not long-aligned", who,
++		      (unsigned long)s->block);
++	zassert_equal(s->tdata_addr, s->block, "%s: .tdata not at the TLS block start", who);
++	zassert_equal(s->bss16_addr & 1U, 0U, "%s: odd tls_bss16", who);
++	zassert_equal(s->bss32_addr & 1U, 0U, "%s: odd tls_bss32", who);
++
++	zassert_equal(s->bytes[0], 0x11, "%s", who);
++	zassert_equal(s->bytes[1], 0x22, "%s", who);
++	zassert_equal(s->bytes[2], 0x33, "%s", who);
++	zassert_equal(s->bss8, 0U, "%s: .tbss not cleared", who);
++	zassert_equal(s->bss16, 0U, "%s: .tbss not cleared", who);
++	zassert_equal(s->bss32, 0U, "%s: .tbss not cleared", who);
++}
++
++ZTEST(m68k_tls_align, test_layout)
++{
++	TC_PRINT("__tdata_start %p, __tdata_size %u, __tls_size %u\n", __tdata_start,
++		 (unsigned int)(uintptr_t)__tdata_size, (unsigned int)(uintptr_t)__tls_size);
++
++	/* An empty .tdata after an odd-sized .rodata used to start on an odd address. */
++	zassert_equal(POINTER_TO_UINT(__tdata_start) & 1U, 0U, "odd TLS image start");
++}
++
++ZTEST(m68k_tls_align, test_boot_stack)
++{
++	zassert_not_equal(boot_sp, 0U, "EARLY init hook did not run");
++	zassert_equal(boot_sp & 1U, 0U, "odd boot SSP 0x%lx", (unsigned long)boot_sp);
++	zassert_equal(boot_tls & 3U, 0U, "boot TLS block 0x%lx not long-aligned",
++		      (unsigned long)boot_tls);
++}
++
++ZTEST(m68k_tls_align, test_current_thread)
++{
++	struct tls_snapshot snap;
++
++	take_snapshot(&snap);
++	check_snapshot(&snap, "ztest thread");
++}
++
++#define STACK_SIZE (1024 + CONFIG_TEST_EXTRA_STACK_SIZE)
++static K_THREAD_STACK_DEFINE(child_stack, STACK_SIZE);
++static struct k_thread child;
++static struct tls_snapshot child_snap;
++
++static void child_entry(void *p1, void *p2, void *p3)
++{
++	ARG_UNUSED(p1);
++	ARG_UNUSED(p2);
++	ARG_UNUSED(p3);
++
++	take_snapshot(&child_snap);
++
++	/* Each thread has its own copy. */
++	tls_bytes[0] = 0x99;
++	tls_bss32 = 0xdeadbeef;
++}
++
++ZTEST(m68k_tls_align, test_new_thread)
++{
++	k_thread_create(&child, child_stack, STACK_SIZE, child_entry, NULL, NULL, NULL,
++			K_PRIO_PREEMPT(0), 0, K_NO_WAIT);
++	k_thread_join(&child, K_FOREVER);
++
++	check_snapshot(&child_snap, "child thread");
++	zassert_equal(tls_bytes[0], 0x11, "TLS shared between threads");
++	zassert_equal(tls_bss32, 0U, "TLS shared between threads");
++}
++
++ZTEST_SUITE(m68k_tls_align, NULL, NULL, NULL, NULL, NULL);
+diff --git a/tests/arch/m68k/tls_align/testcase.yaml b/tests/arch/m68k/tls_align/testcase.yaml
+new file mode 100644
+index 00000000000..1410f824780
+--- /dev/null
++++ b/tests/arch/m68k/tls_align/testcase.yaml
+@@ -0,0 +1,11 @@
++common:
++  tags:
++    - kernel
++    - m68k
++  platform_allow:
++    - qemu_m68k/qemu_virt_m68k_m68000
++    - qemu_m68k/qemu_virt_m68k_m68010
++  integration_platforms:
++    - qemu_m68k/qemu_virt_m68k_m68000
++tests:
++  arch.m68k.tls_align: {}
+-- 
+2.47.3
+

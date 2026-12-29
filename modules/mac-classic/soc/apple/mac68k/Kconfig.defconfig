@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: Apache-2.0
+
+if SOC_FAMILY_MAC68K
+
+# VIA phi2 = C7M / 10 = 783 360 Hz (mac_rom include/hwregs.inc:62).
+config SYS_CLOCK_HW_CYCLES_PER_SEC
+	default 783360
+
+# 783360 / 120 = 6528 exactly (docs/design.md "A 120 Hz tick from VIA
+# Timer 1").
+config SYS_CLOCK_TICKS_PER_SEC
+	default 120
+
+config XIP
+	default n
+
+# 32-bit kernel timeouts. At 120 ticks/s a signed 32-bit k_ticks_t still
+# covers 207 days. With 64-bit ticks every timeout-queue insertion, removal
+# and tick announcement does 64-bit adds/compares in register pairs on the
+# 68000; the system tick and the ADB poll timer do that up to 180 times a
+# second (measured in Snow: ~2 % of all CPU time at an idle prompt).
+# Absolute timeouts (K_TIMEOUT_ABS_*) are not available; nothing here uses
+# them.
+config TIMEOUT_64BIT
+	default n
+
+# VIA = second-level interrupt controller on autovector level 1
+# (CPU vector 25), 7 lines (IFR bits 0..6); docs/design.md "The VIA as a
+# second-level interrupt controller".
+config NUM_IRQS
+	default 264
+
+config MAX_IRQ_PER_AGGREGATOR
+	default 8
+
+config NUM_2ND_LEVEL_AGGREGATORS
+	default 1
+
+config 2ND_LVL_ISR_TBL_OFFSET
+	default 256
+
+config 2ND_LVL_INTR_00_OFFSET
+	default 25
+
+# No hardware RNG: the timing-jitter pool (drivers/entropy) backs
+# sys_rand_get() for TCP/DHCP. Not cryptographic.
+if NETWORKING
+
+config ENTROPY_GENERATOR
+	default y
+
+endif # NETWORKING
+
+endif

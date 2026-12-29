@@ -1,0 +1,20 @@
+[package]
+name = "snow-headless"
+version = "0.1.0"
+edition = "2024"
+description = "Headless, scriptable runner for the Snow classic Macintosh emulator core (for automated Mac Classic bare-metal tests)"
+license = "MIT"
+
+# Stand-alone workspace: builds against the Snow checkout in ../src/snow
+[workspace]
+
+[dependencies]
+anyhow = "1.0"
+clap = { version = "4.5", features = ["derive"] }
+env_logger = "0.11"
+log = "0.4"
+png = "0.17.16"
+snow_core = { path = "../src/snow/core", features = ["mmap", "ethernet", "ethernet_nat", "ethernet_nat_mactcp_helpers"] }
+
+[profile.release]
+debug = 1

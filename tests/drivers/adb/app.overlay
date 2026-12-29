@@ -1,0 +1,33 @@
+/*
+ * Emulated VIA + ADB transceiver with the real "apple,mac-adb" host on top,
+ * shaped like the board's node (mac-classic dts/m68k/apple/mac68k_se.dtsi:
+ * child of the VIA interrupt controller, interrupts = <2> = IFR bit SR).
+ * On native_sim the cell is also the native interrupt line (2 =
+ * COUNTER_EVENT_IRQ, unused here).
+ */
+/ {
+	adb_via: adb-via-emul {
+		compatible = "zephyr,adb-via-emul";
+		interrupt-controller;
+		#interrupt-cells = <1>;
+
+		adb: adb {
+			compatible = "apple,mac-adb";
+			interrupt-parent = <&adb_via>;
+			interrupts = <2>;
+			poll-interval-ms = <16>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			adb_kbd: keyboard@2 {
+				compatible = "apple,adb-keyboard";
+				reg = <2>;
+			};
+
+			adb_mouse: mouse@3 {
+				compatible = "apple,adb-mouse";
+				reg = <3>;
+			};
+		};
+	};
+};

@@ -1,0 +1,13 @@
+sample:
+  name: DaynaPORT DHCP/shell bring-up
+common:
+  tags:
+    - net
+    - scsi
+  platform_allow:
+    - mac_classic
+    - mac_se
+  harness: console
+tests:
+  sample.scsi_net.net_dayna:
+    build_only: true

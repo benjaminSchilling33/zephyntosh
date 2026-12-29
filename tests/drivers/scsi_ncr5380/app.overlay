@@ -1,0 +1,19 @@
+/*
+ * NCR 5380 at the Macintosh SE/Classic addresses (same as the mac-classic
+ * SoC dtsi). The register model in tests/common/fake decodes exactly these
+ * addresses, so a wrong stride/offset in the driver shows up as bad_access.
+ */
+/ {
+	scsi: scsi@580000 {
+		compatible = "ncr,5380";
+		reg = <0x580000 0x80>, <0x580200 0x80>;
+		reg-names = "regs", "dack";
+		write-offset = <1>;
+		dack-read-offset = <0x60>;
+		dack-write-offset = <0x01>;
+		host-id = <7>;
+		reset-recovery-ms = <20>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+	};
+};

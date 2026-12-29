@@ -1,0 +1,39 @@
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Rockwell/VLSI 6522 VIA in Apple compact Macintosh computers (Plus, SE,
+  Classic), used as a second-level interrupt controller.
+
+  The VIA drives CPU interrupt level 1 (autovector 25). Its seven interrupt
+  sources are the IFR/IER bits:
+    0 CA2 (one-second clock), 1 CA1 (VBL), 2 SR (keyboard / ADB),
+    3 CB2, 4 CB1, 5 Timer 2, 6 Timer 1.
+  Child devices use this node as interrupt-parent and give the bit number as
+  their interrupt cell. The leaf driver must clear its own flag (read T1C-L,
+  touch T2C, read/write SR, or call mac_via_ack()).
+
+  Registers are on the upper data byte, reg-shift apart (mac_rom
+  include/hwregs.inc:7-29: VBase 0xEFE1FE, stride 0x200).
+
+compatible: "apple,mac-via"
+
+include: [interrupt-controller.yaml, base.yaml]
+
+properties:
+  reg:
+    required: true
+  interrupts:
+    required: true
+  reg-shift:
+    type: int
+    default: 9
+    description: log2 of the distance between registers
+  clock-frequency:
+    type: int
+    required: true
+    description: VIA phi2 (E clock) frequency in Hz (783360 on SE/Classic)
+  "#interrupt-cells":
+    const: 1
+
+interrupt-cells:
+  - irq

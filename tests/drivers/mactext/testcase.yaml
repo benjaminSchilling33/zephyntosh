@@ -1,0 +1,10 @@
+tests:
+  drivers.console.mactext_render:
+    tags:
+      - console
+    platform_allow:
+      - native_sim
+      - native_sim/native/64
+      - qemu_m68k/qemu_virt_m68k_m68000
+    integration_platforms:
+      - native_sim

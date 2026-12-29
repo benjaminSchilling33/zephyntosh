@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
+
+config BOARD_MAC_CLASSIC
+	select SOC_MAC68K_SE

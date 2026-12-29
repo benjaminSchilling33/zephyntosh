@@ -1,0 +1,25 @@
+Zephyntosh (mac-classic module): Zephyr support for Apple compact Macintosh computers (SE / Classic)
+SPDX-License-Identifier: Apache-2.0
+
+Third-party material and references:
+
+* drivers/console/mactext_font_6x10.c is generated (scripts/bdf2c.py) from the
+  X11 misc-fixed "6x10" BDF font (xorg/font/misc-misc, 6x10.bdf,
+  sha256 99abf27fa2ca5a5171cad3df13aed2d4c55e73698cb141981b3e2268c733f64c),
+  which is in the public domain ("Public domain font. Share and enjoy.").
+  loader/font8.inc is generated from the same font.
+* subsys/banner/zephyr_logo.c (the boot banner logo) is generated
+  (scripts/svg2bitmap.py) from the kite polygons of the Zephyr logo in the
+  Zephyr tree, doc/_static/images/logo.svg (zephyrproject-rtos/zephyr,
+  Apache-2.0; sha256 in the file header). "Zephyr" and the Zephyr logo are
+  trademarks of The Linux Foundation; they are used here only to identify
+  the Zephyr RTOS, and this project is not endorsed by the Zephyr Project.
+* Hardware facts (register addresses, ROM boot behaviour) were learned from
+  the reverse-engineered Mac SE/Plus ROM source "mac_rom"
+  (https://github.com/jonathanschilling/mac_rom, MIT licence) and are cited
+  as file:line in comments. No code was copied from GPL sources (nugget-linux
+  was read for facts only).
+
+Zephyntosh is an independent hobby project and is not affiliated with or
+endorsed by Apple Inc. or the Zephyr Project. Macintosh is a trademark of
+Apple Inc.; Zephyr is a trademark of the Linux Foundation.

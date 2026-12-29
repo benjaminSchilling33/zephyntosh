@@ -1,0 +1,15 @@
+identifier: mac_classic
+name: Apple Macintosh Classic
+type: mcu
+arch: m68k
+toolchain:
+  - zephyr
+ram: 4032
+flash: 0
+supported:
+  - display
+testing:
+  ignore_tags:
+    - net
+    - bluetooth
+vendor: apple

@@ -1,0 +1,5 @@
+# Vendor prefixes used by mac-classic (in addition to Zephyr's list)
+dayna	Dayna Communications, Inc.
+ncr	NCR Corporation
+zom	Zephyr on Mac project (virtual devices)
+zilog	Zilog, Inc.

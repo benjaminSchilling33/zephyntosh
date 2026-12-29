@@ -1,0 +1,53 @@
+/*
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/dts-v1/;
+
+#include <apple/mac68k_se.dtsi>
+
+/ {
+	model = "Apple Macintosh SE";
+	compatible = "apple,mac-se", "apple,mac68k-se";
+
+	chosen {
+		zephyr,console = &scc_a;
+		zephyr,shell-uart = &scc_a;
+		zephyr,entropy = &entropy;
+		zephyr,code-partition = &slot0_partition;
+	};
+
+	/* Timing-jitter entropy pool (no hardware RNG; not cryptographic). */
+	entropy: entropy {
+		compatible = "apple,mac-jitter-entropy";
+		status = "okay";
+	};
+};
+
+/* SCSI bus with the BlueSCSI DaynaPORT on ID 4 (drivers need CONFIG_SCSI / CONFIG_ETH_DAYNAPORT). */
+&scsi {
+	status = "okay";
+};
+
+&dayna {
+	status = "okay";
+};
+
+/* Boot disk as flash for MCUmgr OTA (drivers need CONFIG_FLASH). */
+&bootdisk {
+	status = "okay";
+};
+
+/* ADB keyboard (drivers need CONFIG_ADB + CONFIG_INPUT). */
+&adb {
+	status = "okay";
+};
+
+&adb_kbd {
+	status = "okay";
+};
+
+/* Internal floppy drive(s): SWIM / IWM (drivers/disk/disk_swim.c). */
+&swim {
+	status = "okay";
+};

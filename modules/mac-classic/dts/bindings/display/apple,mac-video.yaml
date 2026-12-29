@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Built-in 1-bit-per-pixel video of the compact Macintosh. The frame buffer
+  is plain RAM scanned out by the video circuit (main buffer at
+  MemTop - 0x5900, mac_rom include/hwregs.inc:139). Bit 7 of each byte is
+  the leftmost pixel and 1 = black.
+
+compatible: "apple,mac-video"
+
+include: base.yaml
+
+properties:
+  reg:
+    required: true
+  width:
+    type: int
+    required: true
+  height:
+    type: int
+    required: true
+  stride:
+    type: int
+    required: true
+    description: bytes per scan line

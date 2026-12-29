@@ -1,0 +1,98 @@
+# SPDX-License-Identifier: Apache-2.0
+
+menuconfig ETH_DAYNAPORT
+	bool "DaynaPORT SCSI/Link Ethernet (BlueSCSI v2) driver"
+	default y
+	depends on DT_HAS_DAYNA_SCSI_LINK_ENABLED
+	depends on SCSI
+	depends on NETWORKING && NET_L2_ETHERNET
+	select CRC if ETH_DAYNAPORT_CHECK_CRC
+	help
+	  Ethernet driver for a DaynaPORT SCSI/Link (as emulated by BlueSCSI
+	  v2) behind a SCSI host. Polled: an RX thread issues READ(6) at an
+	  adaptive interval; TX runs in the caller's context.
+
+if ETH_DAYNAPORT
+
+module = ETH_DAYNAPORT
+module-str = eth_daynaport
+source "subsys/logging/Kconfig.template.log_config"
+
+config ETH_DAYNAPORT_RX_STACK_SIZE
+	int "RX thread stack size"
+	default 2048
+	help
+	  With NET_TC_RX_COUNT=0 the whole IP/TCP RX path runs on this
+	  stack (net_recv_data() processes the packet synchronously).
+
+config ETH_DAYNAPORT_RX_PRIO
+	int "RX thread priority (preemptible)"
+	default 7
+
+config ETH_DAYNAPORT_MULTI_PACKET
+	bool "Ask for several packets per READ(6)"
+	default y
+	help
+	  Set cdb[5] = 0xC0 (multi-packet, "blind" mode); BlueSCSI v2026.08.17
+	  then returns up to about 2 full-size packets per READ, bounded by
+	  the allocation length (network.c:227-298): up to ~2 full-size or
+	  at most (alloc - 1530) / 70 + 2 minimum-size packets (24 with the default
+	  alloc). The driver sizes its per-READ queue from that bound; size
+	  NET_PKT_RX_COUNT / NET_BUF_RX_COUNT accordingly. With n, cdb[5] = 0x80
+	  and BlueSCSI returns exactly one packet per READ. The driver parses
+	  1..N packets either way.
+
+config ETH_DAYNAPORT_READ_ALLOC
+	int "READ(6) allocation length"
+	default 3072 if ETH_DAYNAPORT_MULTI_PACKET
+	default 1524
+	range 6 65535
+	help
+	  BlueSCSI v2026.08.17 stops adding packets once
+	  total + 1524 + 6 > alloc (network.c:288-292), but always sends at
+	  least one packet, so the alloc length only limits *additional*
+	  packets. 1524 (what the Dayna Mac driver sends) means one packet
+	  per READ; 3072 allows 2 full-size or many small ones. Snow bounds
+	  the whole reply by the alloc length.
+
+config ETH_DAYNAPORT_READS_PER_ROUND
+	int "Back-to-back READs while packets keep arriving"
+	default 4
+
+config ETH_DAYNAPORT_RX_BLIND
+	bool "Use blind pseudo-DMA for packet bodies"
+	depends on SCSI_NCR5380_PDMA_BLIND
+	help
+	  The body length is known from the header, so it may use the blind
+	  mode (see SCSI_NCR5380_PDMA_BLIND, needs bus-error recovery).
+
+config ETH_DAYNAPORT_CHECK_CRC
+	bool "Verify the CRC32 appended to each received frame"
+	help
+	  Costs a table-driven CRC per frame (slow on a 68000); the WiFi link
+	  and the SCSI bus both have their own integrity checks, so it is off
+	  by default. The tests enable it.
+
+config ETH_DAYNAPORT_WIFI_CARRIER
+	bool "Derive carrier from WiFi INFO (SSID non-empty)"
+	default y
+	help
+	  Poll the BlueSCSI WiFi INFO vendor command (0x1C/0x04) every
+	  ETH_DAYNAPORT_WIFI_POLL_MS while idle. If the device does not
+	  support it, the carrier is reported up whenever the device is
+	  enabled.
+
+config ETH_DAYNAPORT_WIFI_POLL_MS
+	int "WiFi INFO poll interval (ms)"
+	default 5000
+
+config ETH_DAYNAPORT_REPROBE_MS
+	int "Retry interval when the device is absent (ms)"
+	default 5000
+
+config ETH_DAYNAPORT_SHELL
+	bool "dayna shell commands (status, wifi info|scan|join)"
+	depends on SHELL
+	default y
+
+endif # ETH_DAYNAPORT

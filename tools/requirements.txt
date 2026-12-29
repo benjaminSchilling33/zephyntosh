@@ -1,0 +1,23 @@
+# Python packages for the tools and tests of this repository, in addition to
+# west and Zephyr's own requirements (zephyr/scripts/requirements.txt):
+#
+#   pip install -r tools/requirements.txt
+#
+# The minimum versions are the ones that were tested (2026-12). The programs
+# for the PC, host/macterm/macterm.py and tools/webproxy/zwebproxy.py, need
+# only the Python standard library. The documentation site has its own file,
+# docs/requirements.txt.
+
+# tests/e2e/maccon_native_e2e.py, tools/qemu_shell_test.py
+pexpect>=4.9.0
+
+# tools/ota_upload.py: OTA upload that resends single chunks
+smpclient>=7.4.0
+
+# the smpmgr command: OTA from the PC (docs/ota.md), tests/e2e/snow_ota.sh
+smpmgr>=0.20.3
+
+# tools/demo_video.py only
+numpy>=2.5.5
+opencv-python>=5.1.0.95
+pillow>=13.0.0

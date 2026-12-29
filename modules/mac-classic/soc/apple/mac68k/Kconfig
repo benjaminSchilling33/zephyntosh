@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: Apache-2.0
+
+config SOC_FAMILY_MAC68K
+	select M68K
+	select CPU_M68000
+	select SOC_PREP_HOOK
+
+if SOC_FAMILY_MAC68K
+
+config MAC68K_BOOTINFO
+	bool "Read the ZBoot boot-info block"
+	default y
+	help
+	  Copy the boot-info block that the ZBoot loader leaves at 0x3F0000
+	  (ROM version, MemTop, boot SCSI ID, ...) into Zephyr RAM early in
+	  boot, before it can be overwritten.
+
+endif

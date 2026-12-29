@@ -1,0 +1,6 @@
+wait 2
+screenshot screenshots/se-boot-2s.png
+wait 15
+screenshot screenshots/se-boot-17s.png
+info
+quit

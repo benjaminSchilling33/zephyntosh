@@ -1,0 +1,77 @@
+# SPDX-License-Identifier: Apache-2.0
+# zweb: text-mode web browser through the zwebproxy on a PC
+
+config MAC_WEB_CORE
+	bool "zweb protocol parser and page store (portable, unit-tested)"
+	help
+	  Client side of the zwebproxy line protocol (<mac/web.h>): page
+	  header, pre-wrapped lines into a fixed buffer, field prompts,
+	  messages; find on page. No OS dependencies, no heap.
+
+config MAC_WEB
+	bool "zweb: text web browser on the Mac screen (shell command zweb)"
+	depends on SHELL_BACKEND_MAC && NET_SOCKETS && MACCON_INPUT_KBD
+	select MAC_WEB_CORE
+	help
+	  The shell command `zweb [url]` takes over the screen and the ADB
+	  keyboard like `opencode` does and shows web pages that
+	  tools/webproxy/zwebproxy.py on a PC fetched (http and https) and
+	  rendered to plain text with numbered links. Space/B page, digits +
+	  Return follow a link, H goes back, G opens a URL, S searches, Q,
+	  Esc or Cmd-Q return to the shell. See docs/zweb.md.
+
+if MAC_WEB
+
+config MAC_WEB_PROXY_HOST
+	string "zwebproxy address (IPv4 address or, with DNS_RESOLVER, host name)"
+	default "10.0.0.3"
+	help
+	  Per session: zweb a.b.c.d[:port] or zweb -p host[:port]. IPv4
+	  literals never need DNS; a host name is resolved once (with
+	  CONFIG_DNS_RESOLVER and a DNS server, e.g. CONFIG_DNS_SERVER1) and
+	  the address is kept until the proxy is changed.
+
+config MAC_WEB_PROXY_PORT
+	int "zwebproxy TCP port"
+	default 8023
+	range 1 65535
+
+config MAC_WEB_PAGE_BUF
+	int "Page text buffer (bytes)"
+	default 196608
+	range 8192 2097152
+	help
+	  Rendered text of the page on screen. The proxy cuts longer pages
+	  (with a note at the end); a long Wikipedia article is 20-60 KB.
+
+config MAC_WEB_MAX_LINES
+	int "Maximum lines per page"
+	default 6000
+	range 100 65000
+	help
+	  4 bytes of RAM per line for the line table.
+
+config MAC_WEB_HISTORY
+	int "History entries (Back)"
+	default 32
+	range 2 256
+	help
+	  About 390 bytes each (page id, scroll position, URL).
+
+config MAC_WEB_CONNECT_TIMEOUT
+	int "TCP connect timeout (s)"
+	default 15
+
+config MAC_WEB_RESPONSE_TIMEOUT
+	int "Give up waiting for an answer after this many silent seconds"
+	default 75
+	help
+	  Then the connection is treated as dead: zweb reconnects and sends
+	  the request again (the proxy fetches with a 20 s timeout).
+
+config MAC_WEB_DNS_TIMEOUT
+	int "DNS timeout for a proxy host name (s)"
+	default 8
+	depends on DNS_RESOLVER
+
+endif # MAC_WEB

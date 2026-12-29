@@ -1,0 +1,10 @@
+/*
+ * On QEMU m68k the cell is a CPU vector number; low ones are exceptions.
+ * Use a free user vector. The emulated VIA calls the connected ISR from
+ * its timer callback (no real interrupt line behind it).
+ */
+#include "../app.overlay"
+
+&adb {
+	interrupts = <64>;
+};

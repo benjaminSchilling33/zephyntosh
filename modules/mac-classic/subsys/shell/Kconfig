@@ -1,0 +1,57 @@
+# SPDX-License-Identifier: Apache-2.0
+
+config SHELL_BACKEND_MAC
+	bool "Shell on the Mac screen and ADB keyboard"
+	default y
+	depends on SHELL && MAC_TEXT_CONSOLE && INPUT
+	select INPUT_ADB_KEYMAP
+	help
+	  Zephyr shell backend that prints on the built-in screen (mactext)
+	  and reads the ADB keyboard. Boot messages (printk) appear on the
+	  same screen.
+
+if SHELL_BACKEND_MAC
+
+# Whole lines (up to 85 columns + CR LF) in one transport write: the screen
+# draws each write as one span instead of three or four 30-byte pieces.
+configdefault SHELL_PRINTF_BUFF_SIZE
+	default 128
+
+config SHELL_MAC_PROMPT
+	string "Prompt"
+	default "mac:~$ "
+
+config SHELL_MAC_BANNER
+	string "Line printed before the first prompt"
+	default "Zephyr shell on the Mac screen: 'opencode' starts the terminal, 'help' for commands"
+
+config SHELL_MAC_RX_RING_SIZE
+	int "Keyboard input buffer (bytes)"
+	default 64
+
+config SHELL_MAC_LOG_MESSAGE_QUEUE_SIZE
+	int "Log message queue size"
+	default 16
+
+config SHELL_MAC_LOG_MESSAGE_QUEUE_TIMEOUT
+	int "Log message queue timeout (ms)"
+	default 100
+
+config SHELL_MAC_INIT_LOG_LEVEL
+	int "Initial log level on the shell (0 = no log backend)"
+	default 3
+	range 0 5
+
+config MAC_SHELL_CMDS
+	bool "Mac shell commands: mac info, macos, reboot"
+	default y
+
+config MAC_SHELL_TEXTBENCH
+	bool "textbench: text console throughput test command"
+	default y
+	help
+	  Shell command that draws ~10 KB of text through each screen output
+	  path (mt_write with and without scrolling, mt_putc, printk, the
+	  shell transport, the cell API) and prints characters per second.
+
+endif

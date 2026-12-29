@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Zilog 8530 SCC as wired in compact Macintosh computers: reads at one
+  address range, writes at another (SE: read 0x9FFFF8, write 0xBFFFF9;
+  mac_rom include/hwregs.inc:66-77). Offsets from each base: B control +0,
+  A control +2, B data +4, A data +6. Channels are child nodes.
+
+compatible: "apple,mac-scc"
+
+include: base.yaml
+
+properties:
+  reg:
+    required: true
+    description: read base and write base
+  clock-frequency:
+    type: int
+    required: true
+    description: PCLK / RTxC frequency in Hz (3672000 on SE/Classic)
+  "#address-cells":
+    const: 1
+  "#size-cells":
+    const: 0
+
+bus: mac-scc

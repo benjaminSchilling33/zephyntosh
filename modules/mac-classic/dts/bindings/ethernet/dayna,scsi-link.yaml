@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  Dayna SCSI/Link (DaynaPORT) Ethernet adapter on a SCSI bus, as emulated
+  by BlueSCSI v2 (network device "NE<id>"), Snow and others. The child node's
+  reg is the SCSI ID; 0xff means "probe IDs 6..0 by INQUIRY".
+
+compatible: "dayna,scsi-link"
+
+include: ethernet-controller.yaml
+
+on-bus: scsi
+
+properties:
+  reg:
+    required: true
+    description: SCSI ID (0..7) or 0xff to probe.
+
+  poll-active-ms:
+    type: int
+    default: 8
+    description: RX poll interval while traffic is flowing.
+
+  poll-idle-ms:
+    type: int
+    default: 50
+    description: RX poll interval after 5 s without traffic.
+
+  skip-ids:
+    type: int
+    default: 0
+    description: |
+      Bitmap of SCSI IDs never probed in reg = 0xff mode (e.g. the Mac OS
+      disks from SCSIDrvrs).

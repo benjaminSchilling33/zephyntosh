@@ -1,0 +1,9 @@
+sample:
+  name: Compact Mac hello
+tests:
+  sample.mac.hello:
+    platform_allow:
+      - mac_classic
+      - mac_se
+    tags: mac
+    build_only: true

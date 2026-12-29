@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: Apache-2.0
+
+rsource "interrupt_controller/Kconfig"
+rsource "timer/Kconfig"
+rsource "console/Kconfig"
+rsource "serial/Kconfig"
+rsource "entropy/Kconfig"
+
+menu "SCSI host and DaynaPORT"
+rsource "scsi/Kconfig"
+rsource "ethernet/Kconfig"
+rsource "flash/Kconfig"
+endmenu
+
+menu "Apple Desktop Bus"
+rsource "adb/Kconfig"
+rsource "input/Kconfig"
+endmenu
+
+menu "Floppy disk (SWIM / IWM)"
+rsource "disk/Kconfig"
+endmenu

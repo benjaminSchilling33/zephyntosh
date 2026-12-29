@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+
+DT_CHOSEN_ZEPHYR_SYSTEM_TIMER := zephyr,system-timer
+
+config MAC_VIA_TIMER
+	bool "Apple compact Mac VIA Timer 1 system timer"
+	default y
+	depends on $(dt_chosen_enabled,$(DT_CHOSEN_ZEPHYR_SYSTEM_TIMER))
+	depends on DT_HAS_APPLE_MAC_VIA_TIMER_ENABLED
+	depends on MAC_VIA_INTC
+	select TIMER_HAS_64BIT_CYCLE_COUNTER
+	help
+	  System tick from VIA Timer 1 (free running, one interrupt per
+	  tick); cycle counter from VIA Timer 2 at the 783.36 kHz VIA clock.

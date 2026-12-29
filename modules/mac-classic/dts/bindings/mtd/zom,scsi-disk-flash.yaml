@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: Apache-2.0
+
+description: |
+  A SCSI direct-access disk (512-byte blocks) used as a flash device, for
+  the ZBoot boot disk on the BlueSCSI. The node's reg is the SCSI ID; the
+  driver prefers the ID ZBoot booted from (boot info) when available.
+  Flash offset = byte offset on the disk. Partitions as for any flash:
+
+    bootdisk: disk@2 {
+        compatible = "zom,scsi-disk-flash";
+        reg = <2>;
+        size = <0x200000>;
+        partitions {
+            compatible = "fixed-partitions";
+            #address-cells = <1>;
+            #size-cells = <1>;
+            slot0_partition: partition@10000 { reg = <0x10000 0xf8000>; };
+            slot1_partition: partition@108000 { reg = <0x108000 0xf8000>; };
+        };
+    };
+
+compatible: "zom,scsi-disk-flash"
+
+include: base.yaml
+
+on-bus: scsi
+
+properties:
+  reg:
+    required: true
+    description: SCSI ID (0..7).
+
+  size:
+    type: int
+    required: true
+    description: Usable size in bytes (the disk image may be larger).
+
+  erase-block-size:
+    type: int
+    default: 4096
+    description: Erase granularity reported to flash users (multiple of 512).

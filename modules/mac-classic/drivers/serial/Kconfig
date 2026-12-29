@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: Apache-2.0
+
+config UART_MAC_SCC
+	bool "Apple compact Mac SCC (Z8530) UART, polled"
+	default y
+	depends on DT_HAS_APPLE_MAC_SCC_CHANNEL_ENABLED
+	depends on SERIAL
+	select SERIAL_HAS_DRIVER
+	help
+	  Polled UART on the SCC modem (A) / printer (B) port.

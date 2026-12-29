@@ -1,0 +1,9 @@
+sample:
+  name: ADB keyboard echo
+tests:
+  sample.mac.adb_echo:
+    platform_allow:
+      - mac_classic
+      - mac_se
+    tags: mac adb input
+    build_only: true

@@ -1,0 +1,2 @@
+# The documentation site generator (zensical.toml). Pinned: update on purpose.
+zensical==0.1.8

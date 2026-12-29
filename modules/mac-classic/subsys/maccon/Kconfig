@@ -1,0 +1,185 @@
+# maccon - Zephyr console client for the macterm telnet bridge
+
+menuconfig MACCON
+	bool "maccon core library (telnet-lite, scrollback, line editor, UI)"
+	help
+	  Pure C core of the macterm console client. Has no OS dependencies
+	  and is unit-tested with ztest.
+
+if MACCON
+
+config MACCON_APP
+	bool "maccon runtime (main loop, connection, terminal/input backends)"
+	help
+	  Provides maccon_run(), which the application's main() calls.
+
+if MACCON_APP
+
+config MACCON_SERVER
+	string "macterm server (IPv4 address or host name)"
+	default "10.0.0.3"
+
+config MACCON_PORT
+	int "macterm TCP port"
+	default 2323
+	range 1 65535
+
+config MACCON_AUTOCONNECT
+	bool "Connect automatically at boot"
+	default y
+
+config MACCON_AUTOSIZE
+	bool "Send /width and /rows for the local geometry after the banner"
+	default y
+
+config MACCON_WIDTH_MARGIN
+	int "Columns left free when sending /width"
+	default 1
+	range 0 10
+	help
+	  /width is sent as (columns - margin): 84 on the 85-column Mac screen,
+	  as recommended for macterm (--width 84).
+
+config MACCON_SCROLLBACK_LINES
+	int "Scrollback lines"
+	default 2000
+	range 64 100000
+	help
+	  Memory: lines * (columns + 1) bytes. 2000 lines on the 85-column
+	  Mac screen = 172 KB.
+
+config MACCON_LINE_MAX
+	int "Maximum input line length"
+	default 512
+	range 80 4000
+
+config MACCON_HISTORY_ENTRIES
+	int "History entries"
+	default 32
+
+config MACCON_HISTORY_POOL
+	int "History pool size (bytes)"
+	default 4096
+
+config MACCON_CONNECT_TIMEOUT
+	int "TCP connect timeout (s)"
+	default 10
+
+config MACCON_BACKOFF_MAX
+	int "Maximum reconnect back-off (s)"
+	default 30
+
+config MACCON_KEEPALIVE
+	int "Send IAC NOP after this many idle seconds (0 = off)"
+	default 300
+
+config MACCON_POLL_MS
+	int "Main loop poll period (ms)"
+	default 20
+
+config MACCON_RX_FLUSH_MS
+	int "Screen update interval while server data keeps arriving (ms)"
+	default 100
+	help
+	  Received text is drawn when a burst ends, on a key press, or at
+	  least this often while it continues, so that the screen scrolls by
+	  several lines at once instead of once per network packet.
+
+config MACCON_NET
+	bool "Network connection to macterm"
+	default y if NET_SOCKETS
+	depends on NET_SOCKETS
+
+config MACCON_WAIT_IPV4
+	bool "Wait for an IPv4 address (DHCP) before connecting"
+	default y if NET_NATIVE_IPV4
+	depends on MACCON_NET && NET_MGMT_EVENT && NET_IPV4
+	help
+	  Uses net_mgmt NET_EVENT_IPV4_ADDR_ADD on the default interface.
+	  Not used with native_sim offloaded sockets (the host is online).
+
+config MACCON_FAKE_SERVER
+	bool "Built-in fake macterm server (UI testing without network)"
+	default y if !MACCON_NET
+	help
+	  Answers lines locally with a macterm-like banner, prompt and echo,
+	  so the screen/keyboard path can be tested before the network works.
+
+comment "Terminal backends"
+
+config MACCON_TERM_UART
+	bool "Console UART backends: stream (dumb tty) and ANSI (VT100 grid)"
+	default y if !MACCON_TERM_MACTEXT
+	depends on SERIAL
+
+config MACCON_TERM_UART_ANSI_DEFAULT
+	bool "Use the ANSI grid layout by default (else stream)"
+	depends on MACCON_TERM_UART
+
+config MACCON_TERM_COLS
+	int "Columns of the UART terminal"
+	default 85
+	depends on MACCON_TERM_UART
+
+config MACCON_TERM_ROWS
+	int "Rows of the UART terminal"
+	default 34
+	depends on MACCON_TERM_UART
+
+config MACCON_TERM_MACTEXT
+	bool "Mac frame buffer text console (mac-classic mactext driver)"
+	default y if MAC_TEXT_CONSOLE
+	depends on MAC_TEXT_CONSOLE || ZTEST
+	help
+	  Draws the UI on the built-in screen through the mt_* cell API of
+	  the mac-classic module (<mac/mactext.h>). Detaches printk from the
+	  screen (mt_console_attach(false)) while maccon runs. With ZTEST, the
+	  unit tests provide an in-memory fake of that API.
+
+comment "Input backends"
+
+config MACCON_INPUT_UART
+	bool "Keys from the console UART (VT100 escape sequences)"
+	default y if MACCON_TERM_UART
+	depends on SERIAL
+
+config MACCON_INPUT_KBD
+	bool "Keys from the Zephyr input subsystem (ADB keyboard)"
+	default y if INPUT
+	depends on INPUT
+
+config MACCON_KBD_REPEAT_DELAY
+	int "Software auto-repeat delay (ms, 0 = off)"
+	default 500
+	depends on MACCON_INPUT_KBD
+
+config MACCON_KBD_REPEAT_RATE
+	int "Software auto-repeat period (ms)"
+	default 30
+	depends on MACCON_INPUT_KBD
+
+config MACCON_KBD_REPEAT_MAX_MS
+	int "Stop a software auto-repeat after this long (ms)"
+	default 15000
+	depends on MACCON_INPUT_KBD
+	help
+	  Safety stop in case a key-up event is lost. Return and Command
+	  chords never repeat.
+
+config MACCON_SHELL
+	bool "Shell commands opencode/maccon (the shell owns the screen at boot)"
+	default y if SHELL_BACKEND_MAC
+	depends on SHELL
+	help
+	  maccon no longer starts at boot: the Zephyr shell runs on the
+	  screen, and `opencode [host [port]]` (alias `maccon`) runs the
+	  terminal. Cmd-Q, :quit or :exit, or a key after the server closed
+	  the connection return to the shell.
+
+config MACCON_SHELL_AUTOSTART_S
+	int "Run 'opencode' automatically this many seconds after boot (0 = off)"
+	default 0
+	depends on MACCON_SHELL
+
+endif # MACCON_APP
+endif # MACCON

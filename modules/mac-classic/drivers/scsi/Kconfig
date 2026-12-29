@@ -1,0 +1,99 @@
+# SPDX-License-Identifier: Apache-2.0
+
+menuconfig SCSI
+	bool "SCSI host (initiator) support"
+	help
+	  Minimal polled SCSI initiator layer (include/mac/scsi.h) and host
+	  controller drivers.
+
+if SCSI
+
+module = SCSI
+module-str = scsi
+source "subsys/logging/Kconfig.template.log_config"
+
+config SCSI_INIT_PRIORITY
+	int "SCSI host init priority"
+	default 55
+	help
+	  Must be lower (earlier) than ETH_INIT_PRIORITY (default 60) so that
+	  the DaynaPORT driver finds its host initialised.
+
+config SCSI_SHELL
+	bool "SCSI shell commands (scsi scan|inquiry|reset|stats)"
+	depends on SHELL
+	default y
+
+config SCSI_NCR5380
+	bool "NCR 5380 / 53C80 SCSI host driver"
+	default y
+	depends on DT_HAS_NCR_5380_ENABLED
+	help
+	  Polled single-initiator driver for the NCR 5380 family as wired in
+	  the Macintosh Plus/SE/Classic (registers at a stride, separate read
+	  and write addresses, pseudo-DMA through a DACK alias).
+
+if SCSI_NCR5380
+
+config SCSI_NCR5380_PDMA
+	bool "Use pseudo-DMA (polled DRQ) for data phases"
+	default n
+	help
+	  Move data bytes through the DACK alias with the 5380 doing the
+	  REQ/ACK handshake; the CPU polls BSR.DRQ before each byte. About
+	  2-3x faster than PIO on a 68000. Requires the dack reg entry in DT.
+	  When disabled, all data phases use the software REQ/ACK handshake.
+
+config SCSI_NCR5380_FAST_PIO
+	bool "Fast software (PIO) handshake loop"
+	default y
+	help
+	  Use the optimised PIO byte loop: register addresses computed once,
+	  REQ / REQ-deassert polled inline for a few dozen CSR reads before
+	  the timed wait, no function call per byte. Same bus protocol and
+	  the same register accesses per byte as the original loop, about
+	  4-5x less CPU time per byte. Say n to use the original loop (for
+	  comparison on real hardware).
+
+config SCSI_NCR5380_PDMA_BLIND
+	bool "Blind pseudo-DMA for known-length data (EXPERIMENTAL)"
+	depends on SCSI_NCR5380_PDMA
+	help
+	  After the first DRQ, read/write the DACK alias in an unrolled loop
+	  without polling DRQ. The SE/Classic glue logic stalls the CPU
+	  (DTACK) until the 5380 has the next byte, so the speed is bounded by
+	  the target. If the target stalls longer than the glue timeout the
+	  access ends in a 68000 BUS ERROR. TODO: this needs the arch's
+	  bus-error recovery hook (docs/patches.md "Patch 2: recovery points")
+	  before it may be enabled on hardware; until then a slow target
+	  crashes the system.
+
+config SCSI_NCR5380_IO_HOOKS
+	bool "Route register accesses through ncr5380_io_read8/write8 (tests)"
+	help
+	  Instead of sys_read8()/sys_write8(), call the functions
+	  ncr5380_io_read8() and ncr5380_io_write8() which the application
+	  must provide. Used by the unit tests to attach a software model of
+	  the chip, bus and targets. Never enable on hardware.
+
+config SCSI_NCR5380_SPIN_US
+	int "Busy-wait budget before sleeping in long waits (us)"
+	default 2000
+	help
+	  Waits for REQ, BSY etc. first spin on the register, then busy-wait
+	  for up to this long, then sleep one tick at a time until the
+	  timeout. BlueSCSI answers selection after about 1 ms and inserts
+	  75/300 us gaps inside DaynaPORT reads, so 2 ms keeps those waits
+	  off the scheduler on a 120 Hz tick.
+
+config SCSI_NCR5380_PHASE_TIMEOUT_MS
+	int "Default per-phase / per-byte REQ timeout (ms)"
+	default 2000
+
+config SCSI_NCR5380_BUS_FREE_TIMEOUT_MS
+	int "Wait for bus free before arbitration (ms)"
+	default 1000
+
+endif # SCSI_NCR5380
+
+endif # SCSI

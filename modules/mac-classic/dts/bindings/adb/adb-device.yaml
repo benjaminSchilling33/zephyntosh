@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: Apache-2.0
+# Common properties of ADB devices (children of an ADB host node)
+include: base.yaml
+
+on-bus: adb
+
+properties:
+  reg:
+    required: true
+    description: ADB address (default 2 for keyboards, 3 for mice)

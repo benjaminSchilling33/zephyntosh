@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: Apache-2.0
+
+config INPUT_ADB_KBD
+	bool "ADB keyboard input driver"
+	default y
+	depends on INPUT && ADB
+	depends on DT_HAS_APPLE_ADB_KEYBOARD_ENABLED
+	select INPUT_ADB_KEYMAP
+	help
+	  Apple Standard / Extended ADB keyboard (default address 2).
+	  Reports INPUT_EV_KEY events with INPUT_KEY_* codes.
+
+config INPUT_ADB_KBD_CAPSLOCK_PULSE
+	bool "Report Caps Lock as a press/release pair per lock change"
+	default y
+	depends on INPUT_ADB_KBD
+	help
+	  The ADB Caps Lock key is a mechanically locking key: the keyboard
+	  reports "down" when it locks and "up" when it unlocks. With this
+	  option, each lock state change is reported as a press followed by a
+	  release of INPUT_KEY_CAPSLOCK, which is what "toggle on press"
+	  consumers expect. Without it, the raw lock state is reported
+	  (value 1 = locked). Use input_adb_kbd_caps_locked() or the keymap
+	  helper for the actual state in both cases.
+
+config INPUT_ADB_MOUSE
+	bool "ADB mouse input driver"
+	default y
+	depends on INPUT && ADB
+	depends on DT_HAS_APPLE_ADB_MOUSE_ENABLED
+	help
+	  Apple ADB mouse (default address 3). Reports INPUT_REL_X/Y and
+	  INPUT_BTN_LEFT.
+
+config INPUT_ADB_KEYMAP
+	bool "Mac keyboard to ASCII helper"
+	help
+	  US keymap that turns INPUT_KEY_* events plus modifier state into
+	  ASCII / control characters for a console, with Command/Option
+	  flags and "cancel" detection (Command-. and Control-C).
